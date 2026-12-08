@@ -199,21 +199,14 @@ python3 scripts/stt_feed.py --stream-to '<command>'  # events into a process
 ```
 
 One long-running Deepgram stream is started and stopped explicitly (Ctrl-C or
-`SIGTERM`). One JSON object is written per line:
+`SIGTERM`), and each final segment is written as one JSON object per line
+(NDJSON).
 
-```json
-{"type": "line", "text": "…"}
-{"type": "ping"}
-{"type": "bye", "reason": "…"}
-```
-
-- `line` — one final Deepgram segment, written the moment it is finalised
-- `ping` — heartbeat after 5 seconds with no `line`, so a reader never sees the feed as stale
-- `bye` — always the last event, with the reason (`user`, `input-ended`, `error`)
-
-`--out` and `--stream-to` are mutually exclusive. `--stream-to` takes one shell
-string, so a pasted `ssh host 'cat >> topic-live.feed'` works verbatim; on stop
-the command's stdin is closed, its exit status is waited for and reported.
+The wire contract — the `line` / `ping` / `bye` Feed Event shapes, the `bye`
+reasons (`user`, `input-ended`, `error`), the ordering guarantees and the Feed
+Sink behaviour — is pinned in
+[ADR 0002](docs/adr/0002-feed-event-contract.md). Read it before writing a
+consumer.
 
 Feed mode never types and never writes the clipboard. The recording indicator
 stays visible for the whole session and is hidden on stop. The key listener and

@@ -27,3 +27,11 @@ _Avoid_: Recording indicator, overlay
 **Inputter**:
 The typing mechanism that injects text into the focused window via `xdotool` (X11) or `wtype` (Wayland). Part of the coordinator, not a separate process.
 _Avoid_: Text typer, key injector
+
+**Continuous Feed Session**:
+A long-running Deepgram session started and stopped explicitly that emits transcript events instead of typing text. Not a Transcription Session — no push-to-talk cycle, no coordinator.
+_Avoid_: Live mode, recording mode
+
+**Feed Sink**:
+The destination of a Continuous Feed Session's NDJSON events — stdout, a file, or a piped command's stdin.
+_Avoid_: Output, stream (overloaded)

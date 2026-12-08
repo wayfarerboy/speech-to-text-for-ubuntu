@@ -27,3 +27,15 @@ _Avoid_: Recording indicator, overlay
 **Inputter**:
 The typing mechanism that injects text into the focused window via `xdotool` (X11) or `wtype` (Wayland). Part of the coordinator, not a separate process.
 _Avoid_: Text typer, key injector
+
+**Continuous Feed Session**:
+One long-running Deepgram stream the user starts and stops explicitly, which emits transcript events instead of typing them. Runs alongside push-to-talk and never touches the focused window.
+_Avoid_: Feed mode session, streaming session (that is push-to-talk's streaming backend)
+
+**Feed Event**:
+One NDJSON object written by a Continuous Feed Session: `line` (a final segment), `ping` (heartbeat after silence), or `bye` (last event, with a reason).
+_Avoid_: Message, record
+
+**Feed Sink**:
+Where feed events go: stdout by default, a file with `--out`, or another process's stdin with `--stream-to`. A dead sink ends the session rather than being retried.
+_Avoid_: Output, target, destination

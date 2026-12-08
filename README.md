@@ -186,6 +186,50 @@ By default, `F16` is used for the primary language and primary model path, while
 
 Typing is implemented with `xdotool`, which is primarily an X11-oriented solution. Clipboard copy supports both X11 and Wayland, but automatic typing may be more reliable in X11 sessions.
 
+## Feed mode (live transcript events)
+
+Push-to-talk types into the focused window. Feed mode is the opposite: it emits
+live transcript events as NDJSON and types nothing. Use it to feed a transcript
+somewhere else — for example pi's live grill feed.
+
+```bash
+python3 scripts/stt_feed.py                          # events to stdout
+python3 scripts/stt_feed.py --out feed.ndjson        # events to a file
+python3 scripts/stt_feed.py --stream-to '<command>'  # events into a process
+```
+
+One long-running Deepgram stream is started and stopped explicitly (Ctrl-C or
+`SIGTERM`). One JSON object is written per line:
+
+```json
+{"type": "line", "text": "…"}
+{"type": "ping"}
+{"type": "bye", "reason": "…"}
+```
+
+- `line` — one final Deepgram segment, written the moment it is finalised
+- `ping` — heartbeat after 5 seconds with no `line`, so a reader never sees the feed as stale
+- `bye` — always the last event, with the reason (`user`, `input-ended`, `error`)
+
+`--out` and `--stream-to` are mutually exclusive. `--stream-to` takes one shell
+string, so a pasted `ssh host 'cat >> topic-live.feed'` works verbatim; on stop
+the command's stdin is closed, its exit status is waited for and reported.
+
+Feed mode never types and never writes the clipboard. The recording indicator
+stays visible for the whole session and is hidden on stop. The key listener and
+`F16`/`F17` push-to-talk are untouched — you can run both.
+
+Exit codes: `0` on a clean stop, `1` if the stream failed or the downstream
+command ended non-zero.
+
+To check live segment delivery without a microphone or the key listener, stream
+a recorded WAV and watch the segments print as they finalise:
+
+```bash
+python3 scripts/deepgram_wav_check.py recording.wav        # real time
+python3 scripts/deepgram_wav_check.py recording.wav --speed 4
+```
+
 ## Start automatically on boot
 
 Run the deployment script to install and enable both systemd **user** services:
@@ -260,7 +304,7 @@ Ensure `sounddevice` is installed in the project's virtual environment:
 
 ## Testing
 
-A pytest suite covers the server, coordinator, key listener, and supporting modules (146 tests).
+A pytest suite covers the server, coordinator, key listener, feed mode, and supporting modules (207 tests).
 
 ```bash
 pip install pytest
@@ -274,6 +318,11 @@ python3 -m pytest tests/ -v
 | `speech_to_text_server.py` | Audio loading (mono/stereo/missing), model selection, request handling, socket JSON I/O |
 | `stt_coordinator.py` | Socket communication, X11/Wayland clipboard, xdotool typing, modifier key release, `--indicator-pid` flag |
 | `key_listener.py` | Device discovery by name, environment setup (display, PulseAudio, XDG), script path derivation, subprocess calls |
+| `deepgram_streaming_client.py` | Connect params/auth, audio feed, transcript accumulation, per-segment handler |
+| `continuous_feed_session.py` | Feed lifecycle, `line`/`ping`/`bye` event order, heartbeat, failure naming, FIFO cleanup |
+| `feed_events.py` / `feed_sink.py` | NDJSON encoding, stdout/file/process sinks, exit-status reporting |
+| `stt_feed.py` | CLI wiring: `--out`, `--stream-to`, mutual exclusion, exit codes |
+| `deepgram_wav_check.py` | WAV validation and live-segment printing |
 
 ### What's mocked
 
@@ -281,5 +330,6 @@ python3 -m pytest tests/ -v
 - `evdev` input devices (requires real hardware and root)
 - `xdotool` / `xclip` / `wl-copy` (requires a running X11/Wayland session)
 - `arecord` (requires audio hardware)
+- Deepgram's WebSocket (fake socket for streaming tests)
 
 The recording indicator (`recording_indicator.py`) is not covered by automated tests — it requires a live audio device and a display. It is tested manually.

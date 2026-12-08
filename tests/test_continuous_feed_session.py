@@ -405,6 +405,60 @@ class TestStartFailure:
         assert session.state == "stopped"
         assert ("hide",) in session._indicator.calls
 
+    def test_failed_start_leaves_no_session_threads_alive(
+        self, tmp_path, monkeypatch,
+    ):
+        """A failed start must release the parked reader and join both threads.
+
+        Uses real threads (no ``patched_io``) so a reader left inside the
+        FIFO open would still be alive when ``start()`` returns.
+        """
+        # The shared asyncio loop is not a session thread: start it first.
+        cfs_module._get_loop()
+        before = set(threading.enumerate())
+
+        fifo = tmp_path / "feed.fifo"
+        session = _session(fifo_path=str(fifo))
+
+        opened = threading.Event()
+        original_open = session._open_fifo
+
+        def open_spy():
+            handle = original_open()
+            opened.set()
+            return handle
+
+        monkeypatch.setattr(session, "_open_fifo", open_spy)
+
+        def failing_popen(*_args, **_kwargs):
+            # Let the reader reach the FIFO before the recorder fails, so the
+            # release-the-parked-reader path is genuinely exercised.
+            assert opened.wait(5), "reader never reached the FIFO"
+            raise FileNotFoundError("arecord")
+
+        monkeypatch.setattr(subprocess, "Popen", failing_popen)
+
+        assert session.start() is False
+
+        # The failure is still named and nothing was shown or emitted.
+        assert session.failure is not None
+        assert "FileNotFoundError" in session.failure
+        assert session.state == "stopped"
+        assert ("hide",) in session._indicator.calls
+        assert session._sink.events == []          # no bye: nothing was fed
+        assert not fifo.exists()
+
+        # Both session threads were joined, and none survive the failed start.
+        assert session._stream_thread is None
+        assert session._heartbeat_thread is None
+        survivors = [
+            thread for thread in threading.enumerate()
+            if thread not in before
+            and thread is not threading.current_thread()
+            and thread.is_alive()
+        ]
+        assert survivors == [], f"session threads survived: {survivors}"
+
 
 class TestNoTyping:
     def test_module_has_no_typing_dependencies(self):

@@ -2,6 +2,9 @@
 
 Connects to the Deepgram API, streams raw PCM audio, and accumulates
 final transcript segments.  Returns concatenated text when stopped.
+
+An optional *on_segment* handler receives each final transcript the
+moment Deepgram finalises it, while the stream is still running.
 """
 
 import asyncio
@@ -21,16 +24,22 @@ class DeepgramStreamingClient:
 
     Usage::
 
-        client = DeepgramStreamingClient()
+        client = DeepgramStreamingClient(on_segment=print)
         await client.connect()
         await client.feed_audio_async(pcm_chunk)
         text = await client.stop_and_get_text()
+
+    *on_segment* is called with each final transcript as it arrives, in
+    arrival order, before :meth:`stop_and_get_text` returns.  A handler
+    that raises is logged and never breaks the stream.
     """
 
-    def __init__(self, api_key=None, model=None, endpoint=None):
+    def __init__(self, api_key=None, model=None, endpoint=None,
+                 on_segment=None):
         self.api_key = api_key if api_key is not None else config.DEEPGRAM_API_KEY
         self.model = model or config.DEEPGRAM_MODEL
         self.endpoint = endpoint or config.DEEPGRAM_ENDPOINT
+        self.on_segment = on_segment
         self._buffer = []
         self._ws = None
         self._receiver_task = None
@@ -113,8 +122,21 @@ class DeepgramStreamingClient:
                 transcript = alternatives[0].get("transcript", "").strip()
                 if transcript:
                     self._buffer.append(transcript)
+                    self._deliver_segment(transcript)
 
         except websockets.exceptions.ConnectionClosed:
             pass
         except Exception as exc:
             logger.warning("Deepgram receive loop error: %s", exc)
+
+    def _deliver_segment(self, transcript):
+        """Hand *transcript* to the caller's handler, never raising."""
+        if self.on_segment is None:
+            return
+        try:
+            self.on_segment(transcript)
+        except Exception as exc:
+            logger.warning(
+                "Segment handler failed for %r: %s — stream continues",
+                transcript, exc,
+            )

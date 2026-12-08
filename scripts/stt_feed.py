@@ -29,6 +29,7 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config  # noqa: E402
+import feed_events  # noqa: E402
 from continuous_feed_session import ContinuousFeedSession  # noqa: E402
 from feed_sink import FileSink, ProcessSink, StdoutSink  # noqa: E402
 from indicator_adapter import NullIndicator, ProcessIndicator  # noqa: E402
@@ -126,18 +127,18 @@ def run(args, session_factory=None, env=None, install_signals=True,
     if install_signals:
         _install_signal_handlers(stop_event)
 
-    reason = "user"
+    reason = feed_events.REASON_USER
     try:
-        session.start()
-        while not stop_event.wait(POLL_SECONDS):
+        started = session.start()
+        while started and not stop_event.wait(POLL_SECONDS):
             if session.failure:
-                reason = "error"
+                reason = feed_events.REASON_ERROR
                 break
             if session.input_ended:
-                reason = "input-ended"
+                reason = feed_events.REASON_INPUT_ENDED
                 break
     except KeyboardInterrupt:
-        reason = "user"
+        reason = feed_events.REASON_USER
     finally:
         session.stop(reason)
         # Close the sink here too: a session that dies mid-stop must still
@@ -151,13 +152,14 @@ def run(args, session_factory=None, env=None, install_signals=True,
         logger.error("Feed failed: %s", session.failure)
         return 1
 
-    exit_status = getattr(sink, "exit_status", None)
-    if exit_status not in (None, 0):
+    if not getattr(sink, "ok", True):
         logger.error(
             "--stream-to command exited %s — events may not have been delivered",
-            exit_status,
+            getattr(sink, "exit_status", "?"),
         )
         return 1
+    if isinstance(sink, ProcessSink) and sink.exit_status == 0:
+        logger.info("--stream-to command exited 0 — all events delivered")
     return 0
 
 

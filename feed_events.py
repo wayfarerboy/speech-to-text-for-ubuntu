@@ -17,6 +17,11 @@ LINE = "line"
 PING = "ping"
 BYE = "bye"
 
+# Why a feed stopped. These strings go on the wire inside the bye event.
+REASON_USER = "user"            # Ctrl-C or SIGTERM
+REASON_INPUT_ENDED = "input-ended"  # the audio input closed on its own
+REASON_ERROR = "error"          # Deepgram, the sink, or arecord failed
+
 
 def line(text):
     """A final transcript segment."""

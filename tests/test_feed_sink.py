@@ -80,6 +80,9 @@ class FakeProcess:
         self.exit_status = exit_status
         self.waited = False
 
+    def poll(self):
+        return None  # still running
+
     def wait(self):
         self.waited = True
         return self.exit_status
@@ -165,3 +168,21 @@ class TestProcessSink:
         )
         with pytest.raises(BrokenPipeError):
             sink.write(feed_events.line("hi"))
+
+    def test_write_names_a_reader_that_died_mid_session(self):
+        """A dead downstream process is named immediately, not after buffering."""
+
+        class DeadProcess(FakeProcess):
+            def poll(self):
+                return 7
+
+        sink = ProcessSink(
+            "ssh host 'cat >> feed'",
+            process_factory=lambda cmd: DeadProcess(io.StringIO(), 0),
+        )
+
+        with pytest.raises(BrokenPipeError, match="exited 7"):
+            sink.write(feed_events.line("nobody is listening"))
+
+        assert sink.exit_status == 7
+        assert sink.ok is False

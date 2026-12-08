@@ -32,6 +32,7 @@ class FakeSession:
         self.state = "feeding"
         if self.emit is not None:
             self.sink.write(self.emit)
+        return True
 
     def stop(self, reason="user"):
         self.stop_reasons.append(reason)
@@ -124,6 +125,9 @@ class FakeProcess:
         self.stdin = stdin
         self.exit_status = exit_status
 
+    def poll(self):
+        return None  # still running
+
     def wait(self):
         return self.exit_status
 
@@ -150,6 +154,31 @@ def _stdin_factory(capture, exit_status=0):
         return capture["process"]
 
     return factory
+
+
+class TestStartFailure:
+    def test_session_that_fails_to_start_exits_nonzero(self, caplog):
+        """arecord missing must not produce a traceback and exit 0."""
+        args = stt_feed.parse_args(["--no-indicator", "--out", "/tmp/x.ndjson"])
+
+        class DeadSession(FakeSession):
+            def start(self):
+                self.state = "stopped"
+                return False
+
+        import logging
+
+        with caplog.at_level(logging.ERROR):
+            code = stt_feed.run(
+                args,
+                session_factory=lambda **kw: DeadSession(
+                    failure="FileNotFoundError: arecord", input_ended=False, **kw
+                ),
+                install_signals=False,
+            )
+
+        assert code == 1
+        assert any("FileNotFoundError" in r.message for r in caplog.records)
 
 
 class TestStreamTo:

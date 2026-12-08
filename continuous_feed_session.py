@@ -67,7 +67,7 @@ class ContinuousFeedSession:
         self._sink_failed = False
         self._stopping = False
         self._recording_process = None
-        self._worker_thread = None
+        self._stream_thread = None
         self._heartbeat_thread = None
         self._stop_event = None
         self._last_event_at = None
@@ -115,24 +115,40 @@ class ContinuousFeedSession:
             os.unlink(self._fifo_path)
             os.mkfifo(self._fifo_path)
 
-        self._worker_thread = threading.Thread(
-            target=self._stream_worker, daemon=True,
+        self._stream_thread = threading.Thread(
+            target=self._stream_thread_main, daemon=True,
         )
-        self._worker_thread.start()
+        self._stream_thread.start()
 
         self._heartbeat_thread = threading.Thread(
             target=self._heartbeat_loop, daemon=True,
         )
         self._heartbeat_thread.start()
 
-        self._recording_process = subprocess.Popen(
-            ARECORD_ARGS + [self._fifo_path],
-            env=self._env,
-        )
+        try:
+            self._recording_process = subprocess.Popen(
+                ARECORD_ARGS + [self._fifo_path],
+                env=self._env,
+            )
+        except Exception as exc:
+            self._abort_start(exc)
+            return False
+
         logger.info("Feed session started (fifo=%s)", self._fifo_path)
         return True
 
-    def stop(self, reason="user"):
+    def _abort_start(self, exc):
+        """Start-up failure: name it, show nothing, leave no FIFO behind."""
+        self._failure = self._describe(exc)
+        logger.error("Feed failed to start: %s", self._failure)
+        self._sink_failed = True  # nothing was ever emitted
+        if self._stop_event is not None:
+            self._stop_event.set()
+        self._remove_fifo()
+        self._indicator.hide()
+        self._state = "stopped"
+
+    def stop(self, reason=feed_events.REASON_USER):
         """End the feed: drain the stream, write ``bye``, clean up.
 
         Idempotent, and safe to call from the worker thread.
@@ -146,8 +162,11 @@ class ContinuousFeedSession:
         if self._stop_event is not None:
             self._stop_event.set()
 
+        # Stop the heartbeat before the goodbye: a ping landing after bye,
+        # or on the already-closed sink, would fail a clean stop.
+        self._join_heartbeat_thread()
         self._terminate_arecord()
-        self._join_worker()
+        self._join_stream_thread()
 
         # Every segment that arrived during the drain has been emitted by
         # now, so the goodbye is genuinely the last event on the wire.
@@ -179,19 +198,25 @@ class ContinuousFeedSession:
         try:
             self._sink.write(event)
         except Exception as exc:
-            self._fail(f"{type(exc).__name__}: {exc}")
+            self._fail(exc)
             return False
         self._last_event_at = self._clock()
         return True
 
-    def _fail(self, message):
+    @staticmethod
+    def _describe(exc):
+        """Name an exception the way the wire and the logs want it."""
+        return f"{type(exc).__name__}: {exc}"
+
+    def _fail(self, exc):
         """Record a failure by name, stop emitting, and stop the session."""
+        message = self._describe(exc)
         if self._failure is None:
             self._failure = message
             logger.error("Feed failed: %s", message)
         # A broken downstream reader would raise again on the goodbye.
         self._sink_failed = True
-        self.stop("error")
+        self.stop(feed_events.REASON_ERROR)
 
     # ── segments ──────────────────────────────────────────────────
 
@@ -204,25 +229,25 @@ class ContinuousFeedSession:
 
     # ── worker thread ─────────────────────────────────────────────
 
-    def _stream_worker(self):
+    def _stream_thread_main(self):
         """Connect Deepgram, read the FIFO, feed audio, drain on stop."""
         try:
             dg = self._dg_factory(on_segment=self._on_segment)
         except Exception as exc:
-            self._fail(f"{type(exc).__name__}: {exc}")
+            self._fail(exc)
             return
 
         try:
             _run_async(dg.connect())
             logger.info("Deepgram connected (feed mode)")
         except Exception as exc:
-            self._fail(f"{type(exc).__name__}: {exc}")
+            self._fail(exc)
             return
 
         try:
             self._feed_fifo(dg)
         except Exception as exc:
-            self._fail(f"{type(exc).__name__}: {exc}")
+            self._fail(exc)
             return
 
         # Drain remaining finals; each one is emitted via _on_segment.
@@ -233,7 +258,7 @@ class ContinuousFeedSession:
 
     def _feed_fifo(self, dg):
         """Read FIFO chunks and feed them to Deepgram until stopped."""
-        with open(self._fifo_path, "rb") as fifo:
+        with open(self._fifo_path, "rb", buffering=0) as fifo:
             while not self._stop_event.is_set():
                 chunk = fifo.read(8192)
                 if not chunk:
@@ -245,7 +270,7 @@ class ContinuousFeedSession:
                 try:
                     _run_async(dg.feed_audio_async(chunk))
                 except Exception as exc:
-                    self._fail(f"{type(exc).__name__}: {exc}")
+                    self._fail(exc)
                     return
 
     def _heartbeat_loop(self):
@@ -275,19 +300,27 @@ class ContinuousFeedSession:
                 pass
         self._recording_process = None
 
-    def _join_worker(self):
-        thread = self._worker_thread
+    def _join_heartbeat_thread(self):
+        thread = self._heartbeat_thread
+        if thread is None:
+            return
+        if thread is not threading.current_thread() and thread.is_alive():
+            thread.join(timeout=2)
+        self._heartbeat_thread = None
+
+    def _join_stream_thread(self):
+        thread = self._stream_thread
         if thread is None:
             return
         # Never join ourselves: stop() can be triggered from the worker.
         if thread is threading.current_thread():
-            self._worker_thread = None
+            self._stream_thread = None
             return
         if thread.is_alive():
             thread.join(timeout=15)
             if thread.is_alive():
-                logger.warning("Feed worker did not stop after 15s")
-        self._worker_thread = None
+                logger.warning("Feed stream thread did not stop after 15s")
+        self._stream_thread = None
 
     def _remove_fifo(self):
         if self._fifo_path and os.path.exists(self._fifo_path):

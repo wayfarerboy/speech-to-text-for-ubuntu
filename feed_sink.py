@@ -25,8 +25,7 @@ class StreamSink:
         """Write one event as a single line and flush it immediately."""
         if self._closed:
             raise ValueError("sink is closed")
-        self._stream.write(feed_events.encode(event) + "\n")
-        self._stream.flush()
+        _write_line(self._stream, event)
         return True
 
     def close(self):
@@ -76,8 +75,15 @@ class ProcessSink:
         """Write one event to the process's stdin."""
         if self._closed:
             raise ValueError("sink is closed")
-        self._stdin.write(feed_events.encode(event) + "\n")
-        self._stdin.flush()
+        status = self._process.poll()
+        if status not in (None, 0):
+            # The reader died before we noticed: name it rather than
+            # filling a pipe nobody drains.
+            self.exit_status = status
+            raise BrokenPipeError(
+                f"--stream-to command exited {status} before the feed stopped"
+            )
+        _write_line(self._stdin, event)
         return True
 
     def close(self):
@@ -96,6 +102,12 @@ class ProcessSink:
     def ok(self):
         """True unless the command ended non-zero."""
         return self.exit_status in (None, 0)
+
+
+def _write_line(stream, event):
+    """Write *event* as one flushed NDJSON line."""
+    stream.write(feed_events.encode(event) + "\n")
+    stream.flush()
 
 
 def _default_shell_popen(command):

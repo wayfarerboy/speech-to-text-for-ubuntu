@@ -304,7 +304,7 @@ Ensure `sounddevice` is installed in the project's virtual environment:
 
 ## Testing
 
-A pytest suite covers the server, coordinator, key listener, feed mode, and supporting modules (207 tests).
+A pytest suite covers the server, coordinator, key listener, feed mode, and supporting modules (212 tests).
 
 ```bash
 pip install pytest

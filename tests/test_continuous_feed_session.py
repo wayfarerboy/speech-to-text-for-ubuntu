@@ -283,7 +283,7 @@ class TestFailures:
         session.start()
 
         # The worker runs on a thread; drive it inline instead.
-        session._stream_worker()
+        session._stream_thread_main()
 
         assert session.failure is not None
         assert "ConnectionError" in session.failure
@@ -350,6 +350,61 @@ class TestInputEnded:
 
 
 # ── feed mode never types ──────────────────────────────────────────────
+
+class TestStopRace:
+    def test_no_ping_after_bye(self, patched_io):
+        """A heartbeat must never land after the goodbye."""
+        clock = FakeClock()
+        sink = FakeSink()
+        session = _session(sink=sink, clock=clock)
+        session.start()
+
+        session.stop("user")
+        clock.advance(60.0)
+        session.maybe_heartbeat()
+
+        assert sink.types() == ["bye"]
+
+    def test_stop_joins_heartbeat_thread(self, patched_io, monkeypatch):
+        """Stop waits for the heartbeat thread so it cannot write later."""
+        joined = []
+
+        class RecordingThread:
+            def __init__(self, *a, **kw):
+                pass
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return True
+
+            def join(self, timeout=None):
+                joined.append(timeout)
+
+        monkeypatch.setattr(threading, "Thread", RecordingThread)
+
+        session = _session()
+        session.start()
+        session.stop("user")
+
+        assert joined, "stop did not join the heartbeat thread"
+
+
+class TestStartFailure:
+    def test_arecord_failure_is_named_and_start_returns_false(self, patched_io):
+        session = _session()
+        with mock.patch.object(
+            subprocess, "Popen", side_effect=FileNotFoundError("arecord"),
+        ):
+            started = session.start()
+
+        assert started is False
+        assert session.failure is not None
+        assert "FileNotFoundError" in session.failure
+        assert session.state == "stopped"
+        assert ("hide",) in session._indicator.calls
+
 
 class TestNoTyping:
     def test_module_has_no_typing_dependencies(self):

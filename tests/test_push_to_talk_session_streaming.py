@@ -190,14 +190,17 @@ class TestBufferAccumulation:
 
         typer = FakeTyper()
         session = _streaming_session(typer=typer)
+        monkeypatch.setattr(
+            "push_to_talk_session_streaming.load_target_window",
+            lambda _path: None,
+        )
 
         session.start("en")
         # Simulate worker having completed with transcript
         session._transcript = "hello deepgram"
         session.stop()
 
-        assert typer.texts == []
-        assert typer.copied == ["hello deepgram"]
+        assert typer.texts == ["hello deepgram"]
 
     def test_empty_transcript_not_typed(self, monkeypatch):
         """Empty Deepgram transcript is not sent to typer."""
@@ -316,14 +319,17 @@ class TestFallbackPath:
                 connect_raises=ConnectionError("no network"),
             ),
         )
+        monkeypatch.setattr(
+            "push_to_talk_session_streaming.load_target_window",
+            lambda _path: None,
+        )
 
         session.start("en")
         # Worker would set _fallback_needed; simulate it
         session._fallback_needed = True
         session.stop()
 
-        assert typer.texts == []
-        assert typer.copied == ["local fallback text"]
+        assert typer.texts == ["local fallback text"]
         assert transcriber.calls[0][1] == "en"
 
     def test_midstream_failure_falls_back_to_local(self, monkeypatch):
@@ -349,13 +355,16 @@ class TestFallbackPath:
                 feed_raises=RuntimeError("stream broken"),
             ),
         )
+        monkeypatch.setattr(
+            "push_to_talk_session_streaming.load_target_window",
+            lambda _path: None,
+        )
 
         session.start("en")
         session._fallback_needed = True
         session.stop()
 
-        assert typer.texts == []
-        assert typer.copied == ["local fallback text"]
+        assert typer.texts == ["local fallback text"]
 
     def test_fallback_handles_missing_backup(self, monkeypatch):
         """Fallback returns empty string when PCM backup is missing."""

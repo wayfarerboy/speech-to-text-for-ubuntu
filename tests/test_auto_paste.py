@@ -295,7 +295,7 @@ class TestStaleTargetWindow:
 
 
 class TestDisarmedAndFailurePaths:
-    def test_disarmed_is_clipboard_only_and_never_autopastes(self):
+    def test_disarmed_types_focused_window_and_never_autopastes(self):
         typer = FakeTyper()
         auto_paste = mock.Mock()
         delivery = TranscriptDelivery(
@@ -306,7 +306,7 @@ class TestDisarmedAndFailurePaths:
 
         delivery.deliver("hello world")
 
-        assert typer.copied == ["hello world"]
+        assert typer.texts == ["hello world"]
         auto_paste.deliver.assert_not_called()
 
     def test_provider_failure_falls_back_to_clipboard_only(self):

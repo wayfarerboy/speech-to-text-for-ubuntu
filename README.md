@@ -79,10 +79,10 @@ sudo python3 deploy/setup-input-remapper.py
 The script:
 1. Lists available keyboard devices and lets you pick one
 2. Computes the `origin_hash` automatically (no manual hex editing)
-3. Creates a preset mapping your chosen key → `KEY_F16` (and optionally `KEY_F17` for a second language)
+3. Creates a preset mapping your chosen key → `KEY_F16` (and optionally `KEY_F17` for a second language), plus Alt + that key → `KEY_F18` for the Target Window arm/disarm toggle
 4. Enables autoload so the preset loads on boot
 
-If you prefer to configure manually, create an input-remapper preset that maps your trigger key to `KEY_F16` / `KEY_F17` and enable autoload. The key listener auto-discovers input-remapper's virtual keyboard device by name.
+If you prefer to configure manually, create an input-remapper preset that maps your trigger key to `KEY_F16` / `KEY_F17` and maps Alt + that trigger key to `KEY_F18` (the dedicated Target Window toggle key code, separate from the plain and secondary-language triggers so Alt never reaches the focused window), then enable autoload. The key listener auto-discovers input-remapper's virtual keyboard device by name.
 
 ## Configure the key listener
 
@@ -186,6 +186,8 @@ Once both processes are running, press and hold your trigger key, speak, and rel
 
 By default, `F16` is used for the primary language and primary model path, while `F17` can be used for the secondary language and secondary model path. If `SECONDARY_LANGUAGE` is empty, only `F16` is used.
 
+To arm a Target Window, press **Alt + your trigger key**. This opens KWin's native window picker: choosing a window arms Auto-Paste on that exact window instance, pressing the same combination again while armed disarms back to clipboard-only, and cancelling the picker leaves Auto-Paste disarmed. The binding persists across service restarts until the window closes or you disarm it. See [Target Window / Auto-Paste](#target-window--auto-paste) for the full delivery behavior.
+
 When typing does happen (Target Window armed), it is implemented with `xdotool`, which is primarily an X11-oriented solution. Clipboard copy supports both X11 and Wayland, but automatic typing may be more reliable in X11 sessions.
 
 ## Target Window / Auto-Paste
@@ -201,7 +203,17 @@ By default, every Transcription Session is **clipboard-only**: the transcript is
 
 If the Target Window no longer exists, the binding is cleared automatically and the session falls back to clipboard-only delivery.
 
-Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Until you arm a Target Window, every session stays clipboard-only. (The arm/disarm control itself is tracked separately from this clipboard-only delivery behavior; until it ships, no Target Window can be armed and every session is clipboard-only in practice.)
+### Arming and disarming a Target Window
+
+Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Until you arm a Target Window, every session stays clipboard-only.
+
+Press **Alt + your existing trigger key** (the **Target Window toggle**) to arm or disarm Auto-Paste:
+
+- While Auto-Paste is disarmed, this opens KWin's native window picker. Choosing a window arms Auto-Paste on that exact window instance. Cancelling the picker leaves Auto-Paste disarmed.
+- The chosen Target Window binding persists across service restarts until the window closes or you disarm it.
+- While Auto-Paste is armed, pressing the same combination again disarms it back to clipboard-only without opening the picker.
+
+input-remapper maps this combination to its own dedicated key code (`KEY_F18`), separate from the plain (`F16`) and secondary-language (`F17`) triggers, so Alt never reaches the focused window. See [Configure input-remapper](#configure-input-remapper) for the mapping setup.
 
 ## Feed mode (live transcript events)
 

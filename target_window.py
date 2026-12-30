@@ -29,6 +29,29 @@ DEFAULT_STATE_FILE = "/tmp/stt_target_window_state.json"
 _CANCELLED_UUID = "00000000-0000-0000-0000-000000000000"
 
 
+def _run_for_user(runner, cmd, env, user_uid, user_gid, **kwargs):
+    """Run *cmd* with the desktop-session *env*, demoting when needed.
+
+    Mirrors ``TextTyper._run_as_user`` and ``auto_paste._run_for_user``:
+    only demote when the target desktop user differs from the current
+    effective user (e.g. the Key Listener runs as root but the desktop
+    session belongs to a regular user).
+    """
+    popen_kwargs = {"env": env}
+    popen_kwargs.update(kwargs)
+    if (
+        user_uid is not None
+        and user_gid is not None
+        and os.geteuid() != user_uid
+    ):
+        def _drop():
+            os.setgid(user_gid)
+            os.setuid(user_uid)
+
+        popen_kwargs["preexec_fn"] = _drop
+    return runner(cmd, **popen_kwargs)
+
+
 def load_target_window(state_file=DEFAULT_STATE_FILE):
     """Return the armed Target Window identifier, or None if disarmed.
 
@@ -45,21 +68,72 @@ def load_target_window(state_file=DEFAULT_STATE_FILE):
     return window_id or None
 
 
-def save_target_window(window_id, state_file=DEFAULT_STATE_FILE):
-    """Persist *window_id* as the armed Target Window."""
+def save_target_window(
+    window_id,
+    state_file=DEFAULT_STATE_FILE,
+    user_uid=None,
+    user_gid=None,
+):
+    """Persist *window_id* as the armed Target Window.
+
+    When the binding is written by a different user than the desktop
+    user (the root-run Key Listener mode), hand ownership of the state
+    file to the desktop user.  The Coordinator runs demoted as that
+    user, and a sticky ``/tmp`` would otherwise prevent it from
+    updating or removing a root-owned binding.
+    """
     with open(state_file, "w") as f:
         json.dump({"window_id": window_id}, f)
 
+    if user_uid is not None and os.geteuid() != user_uid:
+        try:
+            os.chown(
+                state_file,
+                user_uid,
+                user_gid if user_gid is not None else -1,
+            )
+        except OSError as exc:
+            logger.debug(
+                "Could not hand Target Window binding %s to uid %s: %s",
+                state_file, user_uid, exc,
+            )
+    try:
+        # Ensure the demoted Coordinator can at least read the binding
+        # even when the root-run Key Listener had a restrictive umask.
+        os.chmod(state_file, 0o644)
+    except OSError:
+        pass
+
 
 def clear_target_window(state_file=DEFAULT_STATE_FILE):
-    """Disarm — remove any persisted Target Window binding."""
+    """Disarm — remove any persisted Target Window binding.
+
+    A binding written by a root-run Key Listener into sticky ``/tmp``
+    cannot be unlinked by the demoted Coordinator.  New bindings are
+    handed to the desktop user on save, but for any pre-existing
+    root-owned file fall back to rewriting it as disarmed so no stale
+    binding remains and clearing never raises ``PermissionError``.
+    """
     try:
         os.remove(state_file)
     except FileNotFoundError:
         pass
+    except PermissionError:
+        try:
+            save_target_window(None, state_file)
+        except OSError as exc:
+            logger.debug(
+                "Could not neutralize Target Window binding %s: %s",
+                state_file, exc,
+            )
 
 
-def pick_window_via_kwin(runner=subprocess.run):
+def pick_window_via_kwin(
+    runner=subprocess.run,
+    env=None,
+    user_uid=None,
+    user_gid=None,
+):
     """Invoke KWin's native interactive window picker.
 
     Returns the chosen window's stable identifier (KWin's window UUID,
@@ -67,16 +141,24 @@ def pick_window_via_kwin(runner=subprocess.run):
 
     *runner* is injectable for tests; defaults to ``subprocess.run``
     and is expected to behave like it (accepts the same kwargs, returns
-    an object with ``.returncode``/``.stdout``/``.stderr``).
+    an object with ``.returncode``/``.stdout``/``.stderr``).  *env* is
+    the desktop-session environment and *user_uid*/*user_gid* describe
+    the desktop user; when the caller's effective uid differs the
+    query is demoted to that user, matching TextTyper and Auto-Paste.
     """
+    run_env = env if env is not None else os.environ
     try:
-        result = runner(
+        result = _run_for_user(
+            runner,
             [
                 "qdbus6",
                 "org.kde.KWin",
                 "/KWin",
                 "org.kde.KWin.queryWindowInfo",
             ],
+            run_env,
+            user_uid,
+            user_gid,
             capture_output=True,
             text=True,
             timeout=60,
@@ -108,12 +190,21 @@ def _parse_uuid(output):
     return None
 
 
-def toggle_target_window(state_file=DEFAULT_STATE_FILE, picker=pick_window_via_kwin):
+def toggle_target_window(
+    state_file=DEFAULT_STATE_FILE,
+    picker=pick_window_via_kwin,
+    env=None,
+    user_uid=None,
+    user_gid=None,
+):
     """Toggle the Target Window arm/disarm state.
 
     If a Target Window is currently armed, disarms it (back to the
     default focused-window typing). If disarmed, opens *picker*; choosing
-    a window arms it, cancelling leaves it disarmed.
+    a window arms it, cancelling leaves it disarmed.  *env*/*user_uid*/
+    *user_gid* are threaded to the picker's KWin query (and the saved
+    binding's ownership) so a root-run Key Listener can reach the
+    desktop user's KWin session.
 
     Returns the new state: the armed window id, or ``None`` when
     disarmed.
@@ -124,11 +215,23 @@ def toggle_target_window(state_file=DEFAULT_STATE_FILE, picker=pick_window_via_k
         logger.info("Target Window disarmed")
         return None
 
-    window_id = picker()
+    picker_kwargs = {}
+    if env is not None:
+        picker_kwargs["env"] = env
+    if user_uid is not None:
+        picker_kwargs["user_uid"] = user_uid
+    if user_gid is not None:
+        picker_kwargs["user_gid"] = user_gid
+    window_id = picker(**picker_kwargs) if picker_kwargs else picker()
     if window_id is None:
         logger.info("Target Window picker cancelled — staying disarmed")
         return None
 
-    save_target_window(window_id, state_file)
+    save_target_window(
+        window_id,
+        state_file,
+        user_uid=user_uid,
+        user_gid=user_gid,
+    )
     logger.info("Target Window armed: %s", window_id)
     return window_id

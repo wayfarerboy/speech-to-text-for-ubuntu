@@ -58,6 +58,14 @@ class TestSetupEnvironment:
         assert "XAUTHORITY" in env
         assert os.path.exists(env["XAUTHORITY"])
 
+    def test_sets_dbus_session_bus_address(self, monkeypatch):
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        env = kl_mod.setup_environment()
+        assert env["DBUS_SESSION_BUS_ADDRESS"].startswith(
+            "unix:path=/run/user/"
+        )
+        assert env["DBUS_SESSION_BUS_ADDRESS"].endswith("/bus")
+
 
 # ── script path derivation ─────────────────────────────────────────────
 
@@ -137,6 +145,89 @@ class TestTargetWindowToggleKeycode:
         thread.join(timeout=5)
 
         assert calls == ["/tmp/some_state.json"]
+
+    def test_toggle_async_threads_env_and_desktop_credentials(self, monkeypatch):
+        calls = []
+
+        def fake_toggle(**kwargs):
+            calls.append(kwargs)
+
+        monkeypatch.setattr(kl_mod, "toggle_target_window", fake_toggle)
+        env = {
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "XDG_RUNTIME_DIR": "/run/user/1000",
+            "XAUTHORITY": "/home/desktop/.Xauthority",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        }
+
+        thread = kl_mod._toggle_target_window_async(
+            "/tmp/some_state.json",
+            env=env,
+            user_uid=1000,
+            user_gid=1000,
+        )
+        thread.join(timeout=5)
+
+        assert calls == [{
+            "state_file": "/tmp/some_state.json",
+            "env": env,
+            "user_uid": 1000,
+            "user_gid": 1000,
+        }]
+
+
+class TestMainTargetWindowToggleWiring:
+    """The Key Listener's read loop passes setup env + desktop user
+    credentials through the background Target Window toggle in both
+    systemd user-service and root-run modes."""
+
+    @pytest.mark.parametrize("euid", [0, 1000])
+    def test_main_threads_env_and_credentials_to_toggle(
+        self, monkeypatch, euid,
+    ):
+        env = {
+            "HOME": "/home/desktop",
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "XAUTHORITY": "/home/desktop/.Xauthority",
+        }
+        pw_record = mock.Mock(pw_uid=1000, pw_gid=1000)
+        toggle = mock.Mock()
+        key = mock.Mock(
+            keycode=kl_mod.TARGET_WINDOW_TOGGLE_KEYCODE,
+            keystate=1,
+            key_down=1,
+        )
+
+        class FakeDevice:
+            def __init__(self, path):
+                self.path = path
+
+            def read_loop(self):
+                yield mock.Mock(type=kl_mod.ecodes.EV_KEY)
+
+        monkeypatch.setattr(os, "geteuid", lambda: euid)
+        monkeypatch.setattr(os, "access", lambda *a, **k: True)
+        monkeypatch.setattr(kl_mod, "setup_environment", lambda: env)
+        monkeypatch.setattr(
+            kl_mod.pwd, "getpwnam", lambda user: pw_record,
+        )
+        monkeypatch.setattr(
+            kl_mod, "find_device_by_name", lambda name: "/dev/input/event0",
+        )
+        monkeypatch.setattr(kl_mod, "InputDevice", FakeDevice)
+        monkeypatch.setattr(kl_mod, "categorize", lambda event: key)
+        monkeypatch.setattr(kl_mod, "ProcessIndicator", mock.Mock())
+        monkeypatch.setattr(kl_mod, "PushToTalkSession", mock.Mock())
+        monkeypatch.setattr(kl_mod.config, "streaming_enabled", lambda: False)
+        monkeypatch.setattr(kl_mod, "_toggle_target_window_async", toggle)
+
+        kl_mod.main()
+
+        toggle.assert_called_once_with(
+            env=env, user_uid=1000, user_gid=1000,
+        )
 
 
 class TestHideIndicatorSafe:

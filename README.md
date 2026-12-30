@@ -6,11 +6,11 @@
 > extracted `TranscriptionClient` / `TextTyper` / `PushToTalkSession` modules,  
 > and a testable session state machine for the key listener.
 
-This project gives Ubuntu a practical push-to-talk speech-to-text workflow. You hold a key, speak, release the key, and the transcript is typed into the currently focused application.
+This project gives Ubuntu a practical push-to-talk speech-to-text workflow. You hold a key, speak, release the key, and the transcript is copied to the clipboard. By default nothing is typed anywhere — the transcript is typed into a window only when you explicitly arm a Target Window (see [Target Window / Auto-Paste](#target-window--auto-paste) below).
 
 The main goal is low-latency local transcription that is still usable on ordinary hardware. In practice, this setup can be fast enough for live work even on a laptop without a dedicated GPU. On CPU-only hardware, transcription can still complete in under two seconds, which makes it practical for live communication with an AI agent or any other text interface without typing.
 
-The project is built from four parts. `servers/key_listener.py` listens for a hotkey, starts recording on key press, spawns a coordinator on key release, and returns to listening immediately. `servers/speech_to_text_server.py` runs a local Unix socket server and performs speech-to-text with faster-whisper. `scripts/stt_coordinator.py` sends the recorded audio to the server, receives the transcript, optionally copies it to the clipboard, and types the text with `xdotool`. `scripts/recording_indicator.py` shows a live audio spectrogram while recording and a processing animation during transcription.
+The project is built from four parts. `servers/key_listener.py` listens for a hotkey, starts recording on key press, spawns a coordinator on key release, and returns to listening immediately. `servers/speech_to_text_server.py` runs a local Unix socket server and performs speech-to-text with faster-whisper. `scripts/stt_coordinator.py` sends the recorded audio to the server, receives the transcript, copies it to the clipboard, and — only when a Target Window is armed — types the text into that window with `xdotool`. `scripts/recording_indicator.py` shows a live audio spectrogram while recording and a processing animation during transcription.
 
 Tested on Kubuntu 24.04 LTS, Kali 2026.1, Ubuntu 24.04 LTS
 
@@ -24,8 +24,8 @@ Tested on Kubuntu 24.04 LTS, Kali 2026.1, Ubuntu 24.04 LTS
 6. The coordinator sends the audio file path and language to `speech_to_text_server.py`
 7. The server loads the audio and runs faster-whisper
 8. The coordinator receives the transcript, kills the indicator overlay
-9. The transcript is optionally copied to the clipboard and typed into the active window
-10. Modifier keys are automatically released after typing to prevent stuck keys
+9. The transcript is copied to the clipboard. If a Target Window is armed, the text is also typed into that window (see [Target Window / Auto-Paste](#target-window--auto-paste)); otherwise nothing is typed
+10. When typing does happen (Target Window armed), modifier keys are automatically released afterward to prevent stuck keys
 
 ## Installation on a fresh Ubuntu system
 
@@ -48,7 +48,7 @@ sudo apt install -y \
   evtest
 ```
 
-`xdotool` is used to type the transcript into the focused window. `xclip` is used for clipboard copy on X11, while `wl-clipboard` provides clipboard support on Wayland. `input-remapper` is strongly recommended for creating a reliable trigger key such as `F16`, and `evtest` helps you find the correct input device path. `python3-tk` is required by the recording indicator overlay. `libsndfile1` is required by the Python `soundfile` package.
+`xdotool` is used to type the transcript into the Target Window when one is armed (see [Target Window / Auto-Paste](#target-window--auto-paste)). `xclip` is used for clipboard copy on X11, while `wl-clipboard` provides clipboard support on Wayland — the clipboard copy is unconditional and happens on every Transcription Session regardless of whether a Target Window is armed. `input-remapper` is strongly recommended for creating a reliable trigger key such as `F16`, and `evtest` helps you find the correct input device path. `python3-tk` is required by the recording indicator overlay. `libsndfile1` is required by the Python `soundfile` package.
 
 Clone the repository. The examples below assume the project is stored in `~/speech-to-text-for-ubuntu` and the virtual environment is `~/venv`. If your username or paths differ, adjust the configuration values in the scripts accordingly.
 
@@ -131,15 +131,17 @@ Because of that, the two-button design is useful not only as a two-language setu
 
 By default, the primary model is used for most languages, and the secondary model is used only for the languages listed in `SECONDARY_MODEL_LANGUAGES`.
 
-## Optional clipboard behavior
+## Optional clipboard behavior (Target-Window-armed typing only)
 
-If you want the transcript to be copied to the clipboard before typing, leave `COPY_TO_CLIPBOARD` enabled in `config.py`:
+The clipboard-only default (no Target Window armed) always copies the transcript to the clipboard — `COPY_TO_CLIPBOARD` has no effect on that path. This setting only affects the fallback clipboard copy that happens alongside typing once a Target Window is armed.
+
+If you want the transcript also copied to the clipboard when it's typed into an armed Target Window, leave `COPY_TO_CLIPBOARD` enabled in `config.py`:
 
 ```python
 COPY_TO_CLIPBOARD = "yes"
 ```
 
-If you do not want clipboard copy, set it to an empty string:
+If you do not want that extra clipboard copy while a Target Window is armed, set it to an empty string:
 
 ```python
 COPY_TO_CLIPBOARD = ""
@@ -152,7 +154,7 @@ A visual overlay appears while recording and during transcription. It shows:
 - **While holding the key:** a live rainbow spectrogram — mirror-symmetric frequency bars with speech frequencies centred. Requires `python3-tk` and `sounddevice`+`numpy` (installed via the project's `requirements.txt` for the virtual environment).
 - **During transcription:** a white sine-wave scroll animation, replacing the spectrogram until the text is pasted.
 
-The indicator is click-through (passes all mouse events to windows underneath), borderless, always-on-top, and automatically positions on the monitor where your pointer is. It disappears before the text is typed so it never obscures the target application.
+The indicator is click-through (passes all mouse events to windows underneath), borderless, always-on-top, and automatically positions on the monitor where your pointer is. It disappears as soon as the transcript is ready, before any clipboard copy or (Target-Window-armed) typing happens, so it never obscures anything.
 
 ## Usage
 
@@ -180,17 +182,30 @@ Or as root if you haven't set up the `input` group:
 sudo python3 ~/speech-to-text-for-ubuntu/servers/key_listener.py
 ```
 
-Once both processes are running, focus the text field where you want the transcript to appear, press and hold your trigger key, speak, and release the key. The recorded audio is transcribed and the resulting text is typed into the currently focused window.
+Once both processes are running, press and hold your trigger key, speak, and release the key. The recorded audio is transcribed and the resulting text is copied to the clipboard. By default that's the end of it — paste it wherever you like with your usual paste shortcut. If you've armed a Target Window (see [Target Window / Auto-Paste](#target-window--auto-paste)), the text is also typed directly into that window.
 
 By default, `F16` is used for the primary language and primary model path, while `F17` can be used for the secondary language and secondary model path. If `SECONDARY_LANGUAGE` is empty, only `F16` is used.
 
-Typing is implemented with `xdotool`, which is primarily an X11-oriented solution. Clipboard copy supports both X11 and Wayland, but automatic typing may be more reliable in X11 sessions.
+When typing does happen (Target Window armed), it is implemented with `xdotool`, which is primarily an X11-oriented solution. Clipboard copy supports both X11 and Wayland, but automatic typing may be more reliable in X11 sessions.
+
+## Target Window / Auto-Paste
+
+By default, every Transcription Session is **clipboard-only**: the transcript is copied to the clipboard and the focused window is left completely untouched — nothing is typed anywhere. This is the safe default described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): on Wayland there is no protocol for injecting text into an unfocused window, so typing into the wrong place is a real risk unless the destination is explicit.
+
+**Auto-Paste** changes this: when a **Target Window** is armed, a Transcription Session's text (followed by Return) is typed directly into that window instead of staying clipboard-only. Arming records a specific window instance as the Target Window; that binding persists (even across service restarts) until the window closes or you disarm it. With a Target Window armed, delivery becomes:
+
+1. The currently focused window is recorded.
+2. The Target Window is activated (briefly taking focus).
+3. The transcript is typed into it with `xdotool type`, followed by Return — Return is only sent after a clean, complete type of non-empty text.
+4. The previously focused window is reactivated.
+
+If the Target Window no longer exists, the binding is cleared automatically and the session falls back to clipboard-only delivery.
+
+Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Until you arm a Target Window, every session stays clipboard-only. (The arm/disarm control itself is tracked separately from this clipboard-only delivery behavior; until it ships, no Target Window can be armed and every session is clipboard-only in practice.)
 
 ## Feed mode (live transcript events)
 
-Push-to-talk types into the focused window. Feed mode is the opposite: it emits
-live transcript events as NDJSON and types nothing. Use it to feed a transcript
-somewhere else — for example pi's live grill feed.
+Push-to-talk, by default, copies the transcript to the clipboard and types nothing (it only types when a Target Window is armed — see [Target Window / Auto-Paste](#target-window--auto-paste)). Feed mode is different again: it emits live transcript events as NDJSON and never types or touches the clipboard. Use it to feed a transcript somewhere else — for example pi's live grill feed.
 
 ```bash
 python3 scripts/stt_feed.py                          # events to stdout

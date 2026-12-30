@@ -10,6 +10,7 @@ import pytest
 # The coordinator is a script, not a module. We test by importing its
 # pieces and mocking external dependencies.
 from scripts import stt_coordinator
+from text_typer import TextTyper
 from tests.fake_adapters import FakeTyper
 
 
@@ -81,6 +82,88 @@ class TestMain:
 
         assert exit_code == 0
         assert typer.texts == ["hello world"]
+        assert typer.copied == []
+
+    @pytest.mark.parametrize("transcript", ["", "   \n\t  "])
+    def test_default_delivery_empty_or_whitespace_transcript_is_noop(
+        self, transcript,
+    ):
+        """No Target Window armed: empty/whitespace transcript delivers nothing."""
+        typer = FakeTyper()
+        with mock.patch.object(
+            stt_coordinator.TranscriptionClient, "transcribe",
+            return_value=transcript,
+        ), mock.patch.object(
+            stt_coordinator, "TextTyper", return_value=typer,
+        ), mock.patch.object(
+            stt_coordinator, "load_target_window", return_value=None,
+        ), mock.patch("os.kill"):
+
+            exit_code = stt_coordinator.main(
+                audio_file="/tmp/test.wav",
+                language="en",
+                indicator_pid=42,
+            )
+
+        assert exit_code == 0
+        assert typer.texts == []
+        assert typer.copied == []
+
+    def test_default_delivery_typing_failure_falls_back_to_clipboard(self):
+        """No Target Window armed: a typing failure falls back to the clipboard."""
+        typer = FakeTyper()
+        typer.type = mock.MagicMock(
+            side_effect=RuntimeError("xdotool crashed"),
+        )
+        with mock.patch.object(
+            stt_coordinator.TranscriptionClient, "transcribe",
+            return_value="hello world",
+        ), mock.patch.object(
+            stt_coordinator, "TextTyper", return_value=typer,
+        ), mock.patch.object(
+            stt_coordinator, "load_target_window", return_value=None,
+        ), mock.patch("os.kill"):
+
+            exit_code = stt_coordinator.main(
+                audio_file="/tmp/test.wav",
+                language="en",
+                indicator_pid=42,
+            )
+
+        assert exit_code == 0
+        typer.type.assert_called_once_with("hello world")
+        assert typer.copied == ["hello world"]
+
+    def test_default_delivery_honours_copy_to_clipboard(self):
+        """No Target Window armed: COPY_TO_CLIPBOARD copies alongside typing."""
+        typer = TextTyper(clipboard_enabled=True)
+        with mock.patch.object(
+            stt_coordinator.TranscriptionClient, "transcribe",
+            return_value="hello world",
+        ), mock.patch.object(
+            stt_coordinator, "TextTyper", return_value=typer,
+        ), mock.patch.object(
+            stt_coordinator, "load_target_window", return_value=None,
+        ), mock.patch.object(typer, "_release_modifiers"), \
+             mock.patch.object(typer, "_copy_to_clipboard") as mock_clip, \
+             mock.patch(
+                 "subprocess.run",
+                 return_value=mock.MagicMock(returncode=0),
+             ) as mock_run, \
+             mock.patch("os.kill"):
+
+            exit_code = stt_coordinator.main(
+                audio_file="/tmp/test.wav",
+                language="en",
+                indicator_pid=42,
+            )
+
+        assert exit_code == 0
+        mock_clip.assert_called_once_with("hello world")
+        assert any(
+            call[0][0][:2] == ["xdotool", "type"]
+            for call in mock_run.call_args_list
+        )
 
     def test_exits_nonzero_on_transcription_failure(self):
         """When transcription fails, exit non-zero. Still hides indicator."""

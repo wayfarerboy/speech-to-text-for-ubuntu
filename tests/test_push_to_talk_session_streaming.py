@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 
 from push_to_talk_session_streaming import PushToTalkSessionStreaming
+from text_typer import TextTyper
 from tests.fake_adapters import FakeIndicator, FakeTranscriber, FakeTyper
 
 
@@ -64,6 +65,32 @@ def _streaming_session(**overrides):
     )
     kwargs.update(overrides)
     return PushToTalkSessionStreaming(**kwargs)
+
+
+def _stop_unarmed_streaming_session(monkeypatch, *, transcript, typer):
+    """Start and stop a streaming session unarmed with *transcript*.
+
+    The worker thread is mocked so *transcript* is delivered deterministically
+    through the unarmed (no Target Window) delivery path.
+    """
+    fake_proc = _fake_popen()
+    monkeypatch.setattr(subprocess, "Popen",
+                        mock.MagicMock(return_value=fake_proc))
+    monkeypatch.setattr(os, "mkfifo", mock.MagicMock())
+    monkeypatch.setattr(os, "unlink", mock.MagicMock())
+    thread_mock = mock.MagicMock()
+    thread_mock.is_alive.return_value = False
+    monkeypatch.setattr(threading, "Thread",
+                        mock.MagicMock(return_value=thread_mock))
+    monkeypatch.setattr(
+        "push_to_talk_session_streaming.load_target_window",
+        lambda _path: None,
+    )
+
+    session = _streaming_session(typer=typer)
+    session.start("en")
+    session._transcript = transcript
+    return session.stop()
 
 
 # ── state machine ──────────────────────────────────────────────────────
@@ -224,6 +251,70 @@ class TestBufferAccumulation:
 
         assert typer.texts == []
 
+
+# ── no-Target-Window delivery contract ─────────────────────────────────
+
+class TestNoTargetWindowDeliveryContract:
+    """The shared no-Target-Window contract on the streaming path.
+
+    With no Target Window armed, the transcript is typed via the Inputter;
+    empty/whitespace-only text is a no-op; a typing failure falls back to the
+    clipboard. See ADR 0003 and transcript_delivery.py.
+    """
+
+    def test_unarmed_transcript_typed_via_inputter(self, monkeypatch):
+        typer = FakeTyper()
+
+        _stop_unarmed_streaming_session(
+            monkeypatch, transcript="hello deepgram", typer=typer,
+        )
+
+        assert typer.texts == ["hello deepgram"]
+        assert typer.copied == []
+
+    @pytest.mark.parametrize("transcript", ["", "   \n\t  "])
+    def test_empty_or_whitespace_transcript_is_noop(
+        self, monkeypatch, transcript,
+    ):
+        typer = FakeTyper()
+
+        _stop_unarmed_streaming_session(
+            monkeypatch, transcript=transcript, typer=typer,
+        )
+
+        assert typer.texts == []
+        assert typer.copied == []
+
+    def test_typing_failure_falls_back_to_clipboard(self, monkeypatch):
+        typer = FakeTyper()
+        typer.type = mock.MagicMock(
+            side_effect=RuntimeError("xdotool crashed"),
+        )
+
+        _stop_unarmed_streaming_session(
+            monkeypatch, transcript="hello deepgram", typer=typer,
+        )
+
+        typer.type.assert_called_once_with("hello deepgram")
+        assert typer.copied == ["hello deepgram"]
+
+    def test_copy_to_clipboard_honoured_alongside_typing(self, monkeypatch):
+        typer = TextTyper(clipboard_enabled=True)
+        with mock.patch.object(typer, "_release_modifiers"), \
+             mock.patch.object(typer, "_copy_to_clipboard") as mock_clip, \
+             mock.patch(
+                 "subprocess.run",
+                 return_value=mock.MagicMock(returncode=0),
+             ) as mock_run:
+            _stop_unarmed_streaming_session(
+                monkeypatch, transcript="hello deepgram", typer=typer,
+            )
+
+        mock_clip.assert_called_once_with("hello deepgram")
+        assert any(
+            call[0][0][:2] == ["xdotool", "type"]
+            for call in mock_run.call_args_list
+        )
 
 # ── indicator ─────────────────────────────────────────────────────────
 

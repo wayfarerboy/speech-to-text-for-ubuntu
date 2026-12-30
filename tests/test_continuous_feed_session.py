@@ -478,13 +478,26 @@ class TestNoTyping:
                 symbols.add(getattr(node, "id", None) or node.attr)
 
         lowered = {s.lower() for s in symbols}
-        for forbidden in ("text_typer", "texttyper", "xdotool", "wtype", "xclip"):
+        for forbidden in (
+            "text_typer", "texttyper", "xdotool", "wtype", "xclip",
+            "transcript_delivery", "transcriptdelivery",
+        ):
             assert forbidden not in lowered
         assert not any("clipboard" in s for s in lowered)
 
     def test_session_has_no_typer(self, patched_io):
         session = _session()
         assert not hasattr(session, "_typer")
+
+    def test_feed_delivery_never_uses_shared_push_to_talk_seam(self, patched_io):
+        """Continuous Feed Sessions remain unaffected by the delivery seam."""
+        sink = FakeSink()
+        session = _session(sink=sink)
+        session.start()
+        session.stop("user")
+
+        assert sink.types() == ["bye"]
+        assert not hasattr(session, "_delivery")
 
 
 # ── event vocabulary ───────────────────────────────────────────────────

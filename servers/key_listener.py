@@ -114,17 +114,33 @@ def _demote(uid, gid):
     return _drop
 
 
-def _toggle_target_window_async(state_file=TARGET_WINDOW_STATE_FILE):
+def _toggle_target_window_async(
+    state_file=TARGET_WINDOW_STATE_FILE,
+    env=None,
+    user_uid=None,
+    user_gid=None,
+):
     """Run the Target Window arm/disarm toggle on a background thread.
 
     Opening KWin's interactive window picker can block for an arbitrary
     amount of time waiting on the user — running it on its own thread
     keeps the Key Listener's main read loop free to keep recording and
     typing on the primary/secondary triggers.
+
+    The desktop-session *env* and desktop user's *user_uid*/*user_gid*
+    are threaded through so the picker can reach the user's KWin session
+    in both systemd user-service and root-run modes.
     """
+    toggle_kwargs = {"state_file": state_file}
+    if env is not None:
+        toggle_kwargs["env"] = env
+    if user_uid is not None:
+        toggle_kwargs["user_uid"] = user_uid
+    if user_gid is not None:
+        toggle_kwargs["user_gid"] = user_gid
     thread = threading.Thread(
         target=toggle_target_window,
-        kwargs={"state_file": state_file},
+        kwargs=toggle_kwargs,
         daemon=True,
     )
     thread.start()
@@ -153,6 +169,13 @@ def setup_environment():
         "PULSE_SERVER": f"unix:/run/user/{pw_record.pw_uid}/pulse/native",
         "PULSE_RUNTIME_PATH": f"/run/user/{pw_record.pw_uid}/pulse",
     })
+    # A root-run Key Listener (e.g. `sudo python3 servers/key_listener.py`)
+    # starts without the user's session bus address.  Point D-Bus tools
+    # (qdbus6) at the desktop user's session bus when it isn't inherited.
+    env.setdefault(
+        "DBUS_SESSION_BUS_ADDRESS",
+        f"unix:path=/run/user/{pw_record.pw_uid}/bus",
+    )
 
     # We set env["XAUTHORITY"]
     if STATIC_XAUTHORITY:
@@ -284,7 +307,11 @@ def main():
                         logging.info(
                             "Toggling Target Window (key=%s)", key.keycode
                         )
-                        _toggle_target_window_async()
+                        _toggle_target_window_async(
+                            env=env,
+                            user_uid=user_uid,
+                            user_gid=user_gid,
+                        )
                     continue
 
                 if key.keycode in key_map:

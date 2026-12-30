@@ -1,6 +1,7 @@
 """Tests for target_window.py — arm/disarm toggle (#15)."""
 
 import json
+import os
 from unittest import mock
 
 import pytest
@@ -111,3 +112,193 @@ class TestToggleTargetWindow:
         assert first == "win-1"
         assert second is None
         assert tw.load_target_window(state_file) is None
+
+
+class TestPickerDesktopEnvironmentThreading:
+    """Root-run Key Listener reaches KWin through the desktop env/user."""
+
+    ENV = {
+        "HOME": "/home/desktop",
+        "DISPLAY": ":0",
+        "WAYLAND_DISPLAY": "wayland-0",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
+        "XAUTHORITY": "/home/desktop/.Xauthority",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    }
+
+    def test_root_run_picker_receives_env_and_demotes(self, monkeypatch):
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return mock.Mock(
+                returncode=0, stdout="uuid: win-1\n", stderr="",
+            )
+
+        result = tw.pick_window_via_kwin(
+            runner=runner,
+            env=self.ENV,
+            user_uid=1000,
+            user_gid=1000,
+        )
+
+        assert result == "win-1"
+        assert len(calls) == 1
+        cmd, kwargs = calls[0]
+        assert cmd[:4] == [
+            "qdbus6", "org.kde.KWin", "/KWin",
+            "org.kde.KWin.queryWindowInfo",
+        ]
+        assert kwargs["env"] == self.ENV
+        assert callable(kwargs["preexec_fn"])
+
+        setgid = mock.Mock()
+        setuid = mock.Mock()
+        monkeypatch.setattr(os, "setgid", setgid)
+        monkeypatch.setattr(os, "setuid", setuid)
+        kwargs["preexec_fn"]()
+        setgid.assert_called_once_with(1000)
+        setuid.assert_called_once_with(1000)
+
+    def test_user_service_picker_does_not_demote(self, monkeypatch):
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return mock.Mock(returncode=0, stdout="uuid: win-1\n", stderr="")
+
+        assert tw.pick_window_via_kwin(
+            runner=runner,
+            env=self.ENV,
+            user_uid=1000,
+            user_gid=1000,
+        ) == "win-1"
+
+        _, kwargs = calls[0]
+        assert kwargs["env"] == self.ENV
+        assert "preexec_fn" not in kwargs
+
+    def test_default_picker_inherits_environment_without_demotion(
+        self, monkeypatch,
+    ):
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return mock.Mock(returncode=0, stdout="uuid: win-1\n", stderr="")
+
+        assert tw.pick_window_via_kwin(runner=runner) == "win-1"
+
+        _, kwargs = calls[0]
+        assert kwargs["env"] is os.environ
+        assert "preexec_fn" not in kwargs
+
+    def test_toggle_threads_env_and_credentials_to_picker(
+        self, state_file, monkeypatch,
+    ):
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        chown = mock.Mock()
+        monkeypatch.setattr(os, "chown", chown)
+        picker = mock.Mock(return_value="win-1")
+
+        result = tw.toggle_target_window(
+            state_file=state_file,
+            picker=picker,
+            env=self.ENV,
+            user_uid=1000,
+            user_gid=1000,
+        )
+
+        assert result == "win-1"
+        picker.assert_called_once_with(
+            env=self.ENV, user_uid=1000, user_gid=1000,
+        )
+        chown.assert_called_once_with(state_file, 1000, 1000)
+        assert tw.load_target_window(state_file) == "win-1"
+
+
+class TestRootOwnedBindingClearing:
+    def test_root_save_hands_binding_to_desktop_user(
+        self, state_file, monkeypatch,
+    ):
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        chown = mock.Mock()
+        monkeypatch.setattr(os, "chown", chown)
+
+        tw.save_target_window(
+            "win-1", state_file, user_uid=1000, user_gid=1000,
+        )
+
+        chown.assert_called_once_with(state_file, 1000, 1000)
+        # The demoted Coordinator can read the binding regardless of the
+        # root process's umask.
+        assert tw.load_target_window(state_file) == "win-1"
+
+    def test_user_service_save_does_not_chown(
+        self, state_file, monkeypatch,
+    ):
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        chown = mock.Mock()
+        monkeypatch.setattr(os, "chown", chown)
+
+        tw.save_target_window(
+            "win-1", state_file, user_uid=1000, user_gid=1000,
+        )
+
+        chown.assert_not_called()
+
+    @pytest.mark.parametrize("key_listener_euid", [0, 1000])
+    def test_binding_saved_in_both_modes_is_clearable_by_demoted_coordinator(
+        self, state_file, monkeypatch, key_listener_euid,
+    ):
+        monkeypatch.setattr(os, "geteuid", lambda: key_listener_euid)
+        monkeypatch.setattr(os, "chown", mock.Mock())
+        picker = mock.Mock(return_value="win-1")
+
+        tw.toggle_target_window(
+            state_file=state_file,
+            picker=picker,
+            env={"DISPLAY": ":0"},
+            user_uid=1000,
+            user_gid=1000,
+        )
+        assert tw.load_target_window(state_file) == "win-1"
+
+        # The Coordinator runs demoted as the desktop user.
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        tw.clear_target_window(state_file)
+
+        assert tw.load_target_window(state_file) is None
+        assert not os.path.exists(state_file)
+
+    def test_clear_rewrites_disarmed_if_root_owned_unlink_denied(
+        self, state_file, monkeypatch,
+    ):
+        tw.save_target_window("win-1", state_file)
+        monkeypatch.setattr(
+            os, "remove",
+            mock.Mock(side_effect=PermissionError("Operation not permitted")),
+        )
+
+        # Must not raise PermissionError, and must not leave a stale binding.
+        tw.clear_target_window(state_file)
+
+        assert tw.load_target_window(state_file) is None
+
+    def test_clear_never_raises_when_fallback_write_also_denied(
+        self, state_file, monkeypatch,
+    ):
+        tw.save_target_window("win-1", state_file)
+        monkeypatch.setattr(
+            os, "remove",
+            mock.Mock(side_effect=PermissionError("Operation not permitted")),
+        )
+        monkeypatch.setattr(
+            tw, "save_target_window",
+            mock.Mock(side_effect=PermissionError("Operation not permitted")),
+        )
+
+        tw.clear_target_window(state_file)  # must not raise

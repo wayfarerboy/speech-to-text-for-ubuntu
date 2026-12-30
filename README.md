@@ -12,7 +12,7 @@ The main goal is low-latency local transcription that is still usable on ordinar
 
 The project is built from four parts. `servers/key_listener.py` listens for a hotkey, starts recording on key press, spawns a coordinator on key release, and returns to listening immediately. `servers/speech_to_text_server.py` runs a local Unix socket server and performs speech-to-text with faster-whisper. `scripts/stt_coordinator.py` sends the recorded audio to the server, receives the transcript, and types it into the focused window with `xdotool` (copying it to the clipboard when `COPY_TO_CLIPBOARD` is enabled); when a Target Window is armed, it delivers into that window via Auto-Paste instead. `scripts/recording_indicator.py` shows a live audio spectrogram while recording and a processing animation during transcription.
 
-Tested on Kubuntu 24.04 LTS, Kali 2026.1, and Ubuntu 24.04 LTS. Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)) and was verified on Kubuntu 24.04 LTS only; on Kali and plain Ubuntu 24.04 LTS the default focused-window typing and clipboard copy still work, but Target Window arming is unavailable.
+Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)): the KWin window picker is available on Kubuntu (KDE) and unavailable on Kali and plain Ubuntu 24.04 LTS. The default focused-window typing and clipboard copy work on all three.
 
 ## How it works
 

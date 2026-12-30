@@ -77,6 +77,22 @@ class TextTyper:
         finally:
             self._release_modifiers()
 
+    def copy_to_clipboard(self, text):
+        """Copy *text* to the clipboard. Best-effort, never raises.
+
+        Public entry point used by the shared transcript delivery seam
+        (see ``transcript_delivery.py``) when no Target Window is armed
+        — the focused window is left untouched, nothing is typed.
+        """
+        text = (text or "").strip()
+        if not text:
+            return False
+        try:
+            return self._copy_to_clipboard(text)
+        except Exception as e:
+            logger.warning("Clipboard copy failed: %s", e)
+            return False
+
     def _safe_clipboard_fallback(self, text):
         """Try clipboard fallback; log if it also fails. Never raises."""
         try:

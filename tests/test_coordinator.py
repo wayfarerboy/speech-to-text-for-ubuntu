@@ -45,7 +45,7 @@ class TestMain:
             return_value="hello world",
         ) as mock_transcribe, \
              mock.patch.object(
-            stt_coordinator.TextTyper, "type",
+            stt_coordinator.TranscriptDelivery, "deliver",
         ) as mock_type, \
              mock.patch("os.kill") as mock_kill:
 
@@ -66,7 +66,7 @@ class TestMain:
             stt_coordinator.TranscriptionClient, "transcribe",
             side_effect=RuntimeError("server down"),
         ), mock.patch.object(
-            stt_coordinator.TextTyper, "type",
+            stt_coordinator.TranscriptDelivery, "deliver",
         ) as mock_type, \
            mock.patch("os.kill") as mock_kill:
 
@@ -86,7 +86,7 @@ class TestMain:
             stt_coordinator.TranscriptionClient, "transcribe",
             side_effect=FileNotFoundError("no file"),
         ), mock.patch.object(
-            stt_coordinator.TextTyper, "type",
+            stt_coordinator.TranscriptDelivery, "deliver",
         ) as mock_type, \
            mock.patch("os.kill") as mock_kill:
 
@@ -106,7 +106,7 @@ class TestMain:
             stt_coordinator.TranscriptionClient, "transcribe",
             return_value="hello",
         ), mock.patch.object(
-            stt_coordinator.TextTyper, "type",
+            stt_coordinator.TranscriptDelivery, "deliver",
         ), mock.patch("os.kill") as mock_kill:
 
             exit_code = stt_coordinator.main(
@@ -124,7 +124,7 @@ class TestMain:
             stt_coordinator.TranscriptionClient, "transcribe",
             return_value="hello",
         ), mock.patch.object(
-            stt_coordinator.TextTyper, "type",
+            stt_coordinator.TranscriptDelivery, "deliver",
         ), mock.patch("os.kill", side_effect=ProcessLookupError("no such process")):
 
             exit_code = stt_coordinator.main(
@@ -141,7 +141,7 @@ class TestMain:
             stt_coordinator.TranscriptionClient, "transcribe",
             return_value="hello",
         ) as mock_transcribe, \
-             mock.patch.object(stt_coordinator.TextTyper, "type"), \
+             mock.patch.object(stt_coordinator.TranscriptDelivery, "deliver"), \
              mock.patch("os.kill"):
 
             exit_code = stt_coordinator.main(
@@ -159,7 +159,7 @@ class TestMain:
             stt_coordinator.TranscriptionClient, "transcribe",
             return_value="hello world",
         ), mock.patch.object(
-            stt_coordinator.TextTyper, "type",
+            stt_coordinator.TranscriptDelivery, "deliver",
             side_effect=RuntimeError("xdotool crashed"),
         ) as mock_type, \
            mock.patch("os.kill") as mock_kill:

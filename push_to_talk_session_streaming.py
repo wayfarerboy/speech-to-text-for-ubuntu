@@ -9,6 +9,8 @@ import os
 import subprocess
 import threading
 
+from transcript_delivery import TranscriptDelivery
+
 logger = logging.getLogger(__name__)
 
 
@@ -158,9 +160,9 @@ class PushToTalkSessionStreaming:
             logger.info("Final text: len=%d, preview=%r", len(text), text[:80] if text else "(empty)")
 
             if text.strip():
-                self._typer.type(text)
+                TranscriptDelivery(self._typer).deliver(text)
             else:
-                logger.warning("No text to type — transcript was empty")
+                logger.warning("No text to deliver — transcript was empty")
         finally:
             self._cleanup()
 

@@ -14,8 +14,11 @@ Implements the focus-swap delivery from
 
 The clipboard copy happens before Auto-Paste in ``TranscriptDelivery``
 so the full transcript remains in the clipboard even when the focus swap
-or injection fails.  If the Target Window no longer exists, the caller's
-binding is cleared and delivery stays clipboard-only.
+or injection fails.  If the Target Window no longer exists — whether at
+activation time or because it closed mid-delivery — the caller's binding
+is cleared and delivery stays clipboard-only without sending Return.
+Failure logs distinguish "target gone" from a failed focus swap and from
+injection failure.
 """
 
 import json
@@ -140,6 +143,18 @@ class KWinFocusSwapper:
         self._run_script(
             build_restore_script(state.window_id, state.desktop_id)
         )
+
+    def window_exists(self, window_id):
+        """Return True when KWin still knows about *window_id*.
+
+        Used to detect a Target Window that disappeared after activation
+        (mid-delivery), before sending Return or continuing to inject.
+        """
+        nonce = uuid.uuid4().hex
+        script = build_window_exists_script(window_id, _RESULT_KEY, nonce)
+        self._run_script(script)
+        raw = self._wait_for_result(nonce)
+        return _parse_exists_result(raw, nonce)
 
     # ── internal ──────────────────────────────────────────────────
 
@@ -271,6 +286,11 @@ class AutoPaste:
         sent.  Never raises: every failure degrades to clipboard-only
         (the clipboard copy is the caller's responsibility) and always
         restores the previously focused window when it is known.
+
+        A Target Window that is gone — already closed at activation time,
+        or closed mid-delivery — clears its binding, restores the previous
+        focus, and never receives Return.  Logs distinguish "target gone"
+        from a failed focus swap and from injection failure.
         """
         text = (text or "").strip()
         if not text:
@@ -278,7 +298,16 @@ class AutoPaste:
 
         previous = None
         try:
-            activation = self._kwin.activate(target_window_id)
+            try:
+                activation = self._kwin.activate(target_window_id)
+            except Exception as exc:
+                logger.warning(
+                    "Focus swap failed: activating Target Window %s "
+                    "raised: %s — falling back to clipboard-only",
+                    target_window_id, exc,
+                )
+                return False
+
             if activation is not None:
                 previous = activation.previous
                 if activation.target_gone:
@@ -286,26 +315,37 @@ class AutoPaste:
                     return False
                 if not activation.activated:
                     logger.warning(
-                        "Failed to activate Target Window %s — "
-                        "falling back to clipboard-only",
+                        "Focus swap failed: could not activate Target "
+                        "Window %s — falling back to clipboard-only",
                         target_window_id,
                     )
                     return False
 
+            # Confirm the target is still alive before typing, and again
+            # after typing.  If it disappeared mid-delivery, typing may be
+            # incomplete (or have gone to another window) — never send
+            # Return in that case.
+            if not self._require_target_alive(
+                target_window_id, "before typing",
+            ):
+                return False
+
             if not self._type_text(text):
                 logger.warning(
-                    "Typing into Target Window %s failed — not sending "
-                    "Return; falling back to clipboard-only",
+                    "Injection failed: typing into Target Window %s "
+                    "failed — not sending Return; falling back to "
+                    "clipboard-only",
                     target_window_id,
                 )
                 return False
 
+            if not self._require_target_alive(
+                target_window_id, "after typing",
+            ):
+                return False
+
             if not self._send_return():
-                logger.warning(
-                    "Sending Return to Target Window %s failed — "
-                    "falling back to clipboard-only",
-                    target_window_id,
-                )
+                self._log_return_failure(target_window_id)
                 return False
 
             return True
@@ -322,22 +362,94 @@ class AutoPaste:
 
     # ── internal ──────────────────────────────────────────────────
 
-    def _clear_armed_binding(self, target_window_id):
+    def _query_target_alive(self, target_window_id):
+        """Ask the KWin swapper whether *target_window_id* still exists.
+
+        Test doubles predating liveness checks may not implement
+        ``window_exists``; treat that as "alive" so delivery can proceed.
+        """
+        exists = getattr(self._kwin, "window_exists", None)
+        if exists is None:
+            return True
+        return bool(exists(target_window_id))
+
+    def _require_target_alive(self, target_window_id, phase):
+        """Verify the Target Window is still open, or abort delivery.
+
+        Returns True when delivery may continue.  Returns False when the
+        target is gone (clearing the binding, logged as "Target gone") or
+        when KWin cannot answer the liveness query (logged as a failed
+        focus swap, leaving the binding intact).
+        """
+        try:
+            alive = self._query_target_alive(target_window_id)
+        except Exception as exc:
+            logger.warning(
+                "Focus swap failed: KWin could not verify Target Window "
+                "%s %s: %s — falling back to clipboard-only",
+                target_window_id, phase, exc,
+            )
+            return False
+        if not alive:
+            self._clear_armed_binding(target_window_id, phase)
+            return False
+        return True
+
+    def _log_return_failure(self, target_window_id):
+        """Log why Return failed, distinguishing target loss from injection."""
+        try:
+            alive = self._query_target_alive(target_window_id)
+        except Exception as exc:
+            logger.warning(
+                "Focus swap failed: KWin could not verify Target Window %s "
+                "after Return failure: %s",
+                target_window_id, exc,
+            )
+            logger.warning(
+                "Injection failed: sending Return to Target Window %s "
+                "failed — falling back to clipboard-only",
+                target_window_id,
+            )
+            return
+        if not alive:
+            self._clear_armed_binding(target_window_id, "after Return failed")
+            return
         logger.warning(
-            "Target Window %s no longer exists — clearing binding; "
+            "Injection failed: sending Return to Target Window %s failed — "
             "falling back to clipboard-only",
             target_window_id,
         )
+
+    def _clear_armed_binding(self, target_window_id, phase=None):
+        if phase:
+            logger.warning(
+                "Target gone (%s): Target Window %s no longer exists — "
+                "clearing binding; falling back to clipboard-only",
+                phase, target_window_id,
+            )
+        else:
+            logger.warning(
+                "Target gone: Target Window %s no longer exists — "
+                "clearing binding; falling back to clipboard-only",
+                target_window_id,
+            )
         try:
             self._clear_target_window()
         except Exception as exc:
-            logger.warning("Failed to clear Target Window binding: %s", exc)
+            logger.warning(
+                "Target gone: could not clear Target Window binding: %s",
+                exc,
+            )
 
     def _restore_focus(self, previous):
         try:
             self._kwin.restore(previous)
         except Exception as exc:
-            logger.warning("Failed to restore previous focus: %s", exc)
+            logger.warning(
+                "Focus swap failed: could not restore previous focus "
+                "(window=%s, desktop=%s): %s",
+                previous.window_id, previous.desktop_id, exc,
+            )
 
     def _type_text(self, text):
         return self._run_xdotool(
@@ -509,6 +621,25 @@ def build_restore_script(previous_window_id, previous_desktop_id):
     ) % (window_literal, desktop_literal)
 
 
+def build_window_exists_script(window_id, result_key, nonce):
+    """Return a KWin script reporting whether *window_id* still exists."""
+    window_literal = json.dumps(str(window_id))
+    key_literal = json.dumps(str(result_key))
+    nonce_literal = json.dumps(str(nonce))
+    return (
+        "(function () {\n"
+        + _JS_HELPERS
+        + r"""
+  var WINDOW_ID = %s;
+  var RESULT_KEY = %s;
+  var NONCE = %s;
+  var status = findWindow(WINDOW_ID) ? "exists" : "gone";
+  writeConfig(RESULT_KEY, NONCE + "|" + status);
+})();
+"""
+    ) % (window_literal, key_literal, nonce_literal)
+
+
 def _default_kwinrc_path(env=None):
     env = env if env is not None else os.environ
     base = env.get("XDG_CONFIG_HOME")
@@ -527,6 +658,20 @@ def _unquote_config_value(value):
         value = value[1:-1]
         value = value.replace(r"\"", '"').replace(r"\\", "\\")
     return value
+
+
+def _parse_exists_result(raw, nonce):
+    parts = raw.split("|")
+    if len(parts) < 2 or parts[0] != nonce:
+        raise KWinError("Malformed KWin window-exists result: %r" % raw)
+    status = parts[1]
+    if status == "exists":
+        return True
+    if status == "gone":
+        return False
+    raise KWinError(
+        "KWin reported unexpected window-exists status: %r" % status
+    )
 
 
 def _parse_result(raw, nonce):

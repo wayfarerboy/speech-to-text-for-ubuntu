@@ -11,9 +11,11 @@ from auto_paste import (
     ActivationResult,
     AutoPaste,
     FocusState,
+    KWinError,
     KWinFocusSwapper,
     build_activate_script,
     build_restore_script,
+    build_window_exists_script,
 )
 from transcript_delivery import TranscriptDelivery
 from tests.fake_adapters import FakeTyper
@@ -36,6 +38,8 @@ class FakeKWin:
         result=None,
         activate_error=None,
         restore_error=None,
+        window_exists=None,
+        exists_error=None,
     ):
         self.events = events if events is not None else []
         self.result = result or ActivationResult(
@@ -44,8 +48,11 @@ class FakeKWin:
         )
         self.activate_error = activate_error
         self.restore_error = restore_error
+        self._window_exists = window_exists
+        self.exists_error = exists_error
         self.activated = []
         self.restored = []
+        self.exists_checked = []
 
     def activate(self, target_window_id):
         self.events.append(("activate", target_window_id))
@@ -59,6 +66,20 @@ class FakeKWin:
         self.restored.append(state)
         if self.restore_error is not None:
             raise self.restore_error
+
+    def window_exists(self, window_id):
+        self.exists_checked.append(window_id)
+        if self.exists_error is not None:
+            raise self.exists_error
+        if isinstance(self._window_exists, list):
+            if self._window_exists:
+                return self._window_exists.pop(0)
+            return True
+        if callable(self._window_exists):
+            return bool(self._window_exists(window_id))
+        if self._window_exists is None:
+            return True
+        return bool(self._window_exists)
 
 
 class FakeXdotoolRunner:
@@ -373,6 +394,180 @@ class TestDisarmedAndFailurePaths:
         assert auto_paste.deliver("hello world", "target-uuid") is True
 
 
+class TestTargetLossMidDelivery:
+    def test_target_gone_before_typing_clears_binding_restores_and_skips_injection(
+        self, caplog,
+    ):
+        kwin = FakeKWin(window_exists=False)
+        runner = FakeXdotoolRunner()
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=runner,
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        clear.assert_called_once_with()
+        assert runner.calls == []
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Target gone" in logs
+        assert "Injection failed" not in logs
+
+    def test_target_gone_after_typing_clears_binding_restores_and_skips_return(
+        self, caplog,
+    ):
+        kwin = FakeKWin(window_exists=[True, False])
+        runner = FakeXdotoolRunner()
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=runner,
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        assert [cmd[1] for cmd in runner.calls] == ["type"]
+        clear.assert_called_once_with()
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Target gone" in logs
+        assert "after typing" in logs
+
+    def test_target_gone_mid_delivery_keeps_full_transcript_in_clipboard(self):
+        events = []
+        typer = _RecordingTyper(events)
+        kwin = FakeKWin(events=events, window_exists=[True, False])
+        runner = FakeXdotoolRunner(events=events)
+        clear = mock.Mock()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(
+                kwin=kwin,
+                runner=runner,
+                clear_target_window=clear,
+            ),
+        )
+
+        delivery.deliver("hello world")
+
+        assert typer.copied == ["hello world"]
+        assert not any(cmd[:2] == ["xdotool", "key"] for cmd in runner.calls)
+        clear.assert_called_once_with()
+        assert events[-1] == ("restore", "prev-window", "prev-desktop")
+
+    def test_liveness_check_error_aborts_as_focus_swap_failure(self, caplog):
+        kwin = FakeKWin(exists_error=KWinError("qdbus timed out"))
+        runner = FakeXdotoolRunner()
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=runner,
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        assert runner.calls == []
+        clear.assert_not_called()
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Focus swap failed" in logs
+        assert "Target gone" not in logs
+
+    def test_return_failure_with_live_target_logs_injection_not_target_gone(
+        self, caplog,
+    ):
+        kwin = FakeKWin(window_exists=True)
+        runner = FakeXdotoolRunner(fail_on=lambda cmd: cmd[1] == "key")
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=runner,
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        clear.assert_not_called()
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Injection failed" in logs
+        assert "Target gone" not in logs
+
+    def test_return_failure_with_gone_target_clears_and_logs_target_gone(
+        self, caplog,
+    ):
+        kwin = FakeKWin(window_exists=[True, True, False])
+        runner = FakeXdotoolRunner(fail_on=lambda cmd: cmd[1] == "key")
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=runner,
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        clear.assert_called_once_with()
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Target gone" in logs
+        assert "Injection failed" not in logs
+
+    def test_activation_failure_logs_focus_swap_not_target_gone(self, caplog):
+        kwin = FakeKWin(
+            result=ActivationResult(
+                activated=False,
+                target_gone=False,
+                previous=FocusState("prev-window", "prev-desktop"),
+            ),
+        )
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=FakeXdotoolRunner(),
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        clear.assert_not_called()
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Focus swap failed" in logs
+        assert "Target gone" not in logs
+
+    def test_typing_failure_logs_injection_not_target_gone(self, caplog):
+        kwin = FakeKWin(window_exists=True)
+        runner = FakeXdotoolRunner(fail_on=lambda cmd: cmd[1] == "type")
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=runner,
+            clear_target_window=clear,
+        )
+
+        with caplog.at_level("WARNING"):
+            assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        clear.assert_not_called()
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+        logs = "\n".join(record.getMessage() for record in caplog.records)
+        assert "Injection failed" in logs
+        assert "Target gone" not in logs
+
+
 class TestKWinScripts:
     def test_activate_script_handles_minimized_and_other_desktop(self):
         script = build_activate_script("target-uuid", "RESULT", "nonce-1")
@@ -394,6 +589,16 @@ class TestKWinScripts:
         assert '"prev-desktop"' in script
         assert "workspace.activeWindow = prev" in script
         assert "workspace.currentDesktop = desktop" in script
+
+    def test_window_exists_script_queries_client_list(self):
+        script = build_window_exists_script("target-uuid", "RESULT", "nonce-2")
+
+        assert '"target-uuid"' in script
+        assert '"nonce-2"' in script
+        assert "findWindow(WINDOW_ID)" in script
+        assert '"exists"' in script
+        assert '"gone"' in script
+        assert "writeConfig" in script
 
 
 class TestKWinFocusSwapper:
@@ -518,6 +723,7 @@ class TestDesktopEnvironmentThreading:
         class RecordingRunner:
             def __init__(self):
                 self.nonce = None
+                self.is_exists_query = False
 
             def __call__(self, cmd, **kwargs):
                 calls.append((cmd, kwargs))
@@ -530,6 +736,7 @@ class TestDesktopEnvironmentThreading:
                         )
                         if match:
                             self.nonce = match.group(1)
+                        self.is_exists_query = "var WINDOW_ID =" in source
                         return mock.Mock(
                             returncode=0, stdout="7\n", stderr="",
                         )
@@ -538,11 +745,21 @@ class TestDesktopEnvironmentThreading:
                         and cmd[-1] == "org.kde.kwin.Script.run"
                         and self.nonce is not None
                     ):
-                        config_path.write_text(
-                            "STTAutoPasteResult="
-                            + self.nonce
-                            + "|activated|prev-uuid|desk-2\n"
-                        )
+                        # Answer the target-liveness query distinctly from
+                        # the activation script so mid-delivery liveness
+                        # checks see a live Target Window.
+                        if self.is_exists_query:
+                            config_path.write_text(
+                                "STTAutoPasteResult="
+                                + self.nonce
+                                + "|exists\n"
+                            )
+                        else:
+                            config_path.write_text(
+                                "STTAutoPasteResult="
+                                + self.nonce
+                                + "|activated|prev-uuid|desk-2\n"
+                            )
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
         # Simulate the Key Listener running as root for the desktop user.
@@ -633,3 +850,56 @@ class TestDesktopEnvironmentThreading:
         assert kwargs["user_gid"] == 1000
         # Keep the delivery object alive long enough to satisfy the patch.
         assert delivery is not None
+
+
+class TestKWinFocusSwapperLiveness:
+    def _swapper_for_status(self, tmp_path, status):
+        config_path = tmp_path / "kwinrc"
+
+        class FakeQdbusRunner:
+            def __init__(self):
+                self.nonce = None
+
+            def __call__(self, cmd, **kwargs):
+                if any("loadScript" in part for part in cmd):
+                    with open(cmd[-1]) as f:
+                        source = f.read()
+                    match = re.search(
+                        r'var NONCE = "([0-9a-f]+)";', source,
+                    )
+                    if match:
+                        self.nonce = match.group(1)
+                    return mock.Mock(returncode=0, stdout="5\n", stderr="")
+                if (
+                    len(cmd) > 2
+                    and cmd[-1] == "org.kde.kwin.Script.run"
+                    and self.nonce is not None
+                ):
+                    config_path.write_text(
+                        "STTAutoPasteResult="
+                        + self.nonce
+                        + "|"
+                        + status
+                        + "\n"
+                    )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+        return KWinFocusSwapper(
+            runner=FakeQdbusRunner(),
+            config_path=str(config_path),
+            result_timeout=0.2,
+            poll_interval=0.001,
+        )
+
+    def test_window_exists_true_for_live_target(self, tmp_path):
+        swapper = self._swapper_for_status(tmp_path, "exists")
+        assert swapper.window_exists("target-uuid") is True
+
+    def test_window_exists_false_for_gone_target(self, tmp_path):
+        swapper = self._swapper_for_status(tmp_path, "gone")
+        assert swapper.window_exists("gone-uuid") is False
+
+    def test_window_exists_rejects_unexpected_status(self, tmp_path):
+        swapper = self._swapper_for_status(tmp_path, "bogus")
+        with pytest.raises(KWinError):
+            swapper.window_exists("target-uuid")

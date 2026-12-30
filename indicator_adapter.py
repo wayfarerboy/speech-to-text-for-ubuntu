@@ -64,3 +64,13 @@ class ProcessIndicator(IndicatorAdapter):
             except subprocess.TimeoutExpired:
                 self._process.kill()
         self._process = None
+
+
+class NullIndicator(IndicatorAdapter):
+    """Indicator that does nothing — for headless runs and tests."""
+
+    def show(self, mode):
+        pass
+
+    def hide(self):
+        pass

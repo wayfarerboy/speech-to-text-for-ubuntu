@@ -5,11 +5,9 @@
   },
   "maxSubagentDepth": 3,
   "subagents": {
-    "agentOverrides": {
-      "issue-handler": {
-        "model": "deepseek-v4-pro"
-      }
-    },
     "disableBuiltins": false
+  },
+  "orchestrate": {
+    "testCommand": "python3 -m pytest tests"
   }
 }

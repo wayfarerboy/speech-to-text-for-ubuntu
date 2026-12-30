@@ -13,8 +13,8 @@ from text_typer import TextTyper
 # ── type ───────────────────────────────────────────────────────────────
 
 class TestType:
-    def test_runs_xdotool_type_with_clearmodifiers(self):
-        """type() calls xdotool type --clearmodifiers with text + space."""
+    def test_runs_xdotool_type_without_clearmodifiers(self):
+        """type() types without --clearmodifiers (removed in 311c5ab)."""
         typer = TextTyper(clipboard_enabled=False)
         with mock.patch("subprocess.run") as mock_run, \
              mock.patch.object(typer, "_release_modifiers"):
@@ -24,7 +24,9 @@ class TestType:
         args = mock_run.call_args[0][0]
         assert args[0] == "xdotool"
         assert args[1] == "type"
-        assert "--clearmodifiers" in args
+        # --clearmodifiers restores modifier state, which collides with typed
+        # text on cold X11 start; modifiers are released explicitly instead.
+        assert "--clearmodifiers" not in args
         assert args[-1] == "hello "
 
     def test_appends_space(self):
@@ -50,15 +52,15 @@ class TestType:
             typer.type("   ")
         mock_run.assert_not_called()
 
-    def test_releases_modifiers_after_type(self):
-        """type() calls _release_modifiers after xdotool."""
+    def test_releases_modifiers_before_and_after_type(self):
+        """type() releases modifiers before typing and again in finally."""
         typer = TextTyper()
         with mock.patch("subprocess.run"), \
              mock.patch.object(typer, "_release_modifiers") as mock_rel:
             mock_run = mock.MagicMock(returncode=0)
             with mock.patch("subprocess.run", return_value=mock_run):
                 typer.type("hello")
-        mock_rel.assert_called_once()
+        assert mock_rel.call_count == 2
 
 
 # ── clipboard ──────────────────────────────────────────────────────────
@@ -111,6 +113,34 @@ class TestClipboard:
             typer.type("hello")
         # Two calls: one for xdotool, one for clipboard
         assert mock_run.call_count == 2
+
+    @mock.patch("subprocess.run")
+    def test_copy_to_clipboard_public_method(self, mock_run):
+        """copy_to_clipboard() is the public, best-effort clipboard entry
+        point used by the shared transcript delivery seam."""
+        mock_run.return_value = mock.MagicMock(returncode=0)
+        with mock.patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
+            typer = TextTyper()
+            result = typer.copy_to_clipboard("hello world")
+        assert result is True
+        mock_run.assert_called_once()
+
+    def test_copy_to_clipboard_empty_text_noops(self):
+        """copy_to_clipboard() with empty/whitespace text does nothing."""
+        typer = TextTyper()
+        with mock.patch("subprocess.run") as mock_run:
+            assert typer.copy_to_clipboard("") is False
+            assert typer.copy_to_clipboard("   ") is False
+        mock_run.assert_not_called()
+
+    def test_copy_to_clipboard_never_raises(self):
+        """copy_to_clipboard() swallows internal failures — best-effort."""
+        typer = TextTyper()
+        with mock.patch.object(
+            typer, "_copy_to_clipboard", side_effect=RuntimeError("boom"),
+        ):
+            result = typer.copy_to_clipboard("hello")
+        assert result is False
 
 
 # ── modifier release ───────────────────────────────────────────────────

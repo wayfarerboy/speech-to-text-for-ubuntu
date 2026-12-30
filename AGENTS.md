@@ -19,7 +19,7 @@ with `systemctl status` that new PIDs are active. Stale processes silently run o
 
 ### Issue tracker
 
-[GitHub Issues](https://github.com/wayfarerboy/speech-to-text-for-ubuntu/issues) with `ready-for-agent` label. Planning artifacts (PRDs, ADRs, maps) under `.scratch/`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `wayfarerboy/speech-to-text-for-ubuntu`; `ready-for-agent` marks work ready for an agent to pick up. Planning artifacts (PRDs, ADRs, maps) under `.scratch/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -27,4 +27,4 @@ Canonical defaults — `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 
 ### Domain docs
 
-Single-context — `CONTEXT.md` + `docs/adr/` at repo root. See `docs/agents/domain.md`.
+Single-context — `GLOSSARY.md` + `docs/adr/` at repo root. See `docs/agents/domain.md`.

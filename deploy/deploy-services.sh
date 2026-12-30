@@ -60,7 +60,6 @@ After=graphical-session.target
 ExecStart=$VENV_PYTHON $PROJECT_DIR/servers/key_listener.py
 Restart=always
 RestartSec=5
-SupplementaryGroups=input
 
 [Install]
 WantedBy=default.target

@@ -32,10 +32,15 @@ class FakeTranscriber:
 
 
 class FakeTyper:
-    """Records typed text."""
+    """Records typed text and clipboard copies separately."""
 
     def __init__(self):
         self.texts = []
+        self.copied = []
 
     def type(self, text):
         self.texts.append(text)
+
+    def copy_to_clipboard(self, text):
+        self.copied.append(text)
+        return True

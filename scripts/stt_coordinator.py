@@ -21,8 +21,11 @@ import os
 import signal
 import sys
 
+import config
 from transcription_client import TranscriptionClient
 from text_typer import TextTyper
+from transcript_delivery import TranscriptDelivery
+from target_window import load_target_window
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +71,13 @@ def main(audio_file, language="en", indicator_pid=None):
         client = TranscriptionClient()
         text = client.transcribe(audio_file, language)
 
-        # 2. Type
+        # 2. Deliver via the shared seam — types into the focused window
+        # by default; an armed Target Window uses Auto-Paste (#16).
         typer = TextTyper()
-        typer.type(text)
+        target_window_provider = lambda: load_target_window(
+            config.TARGET_WINDOW_STATE_FILE
+        )
+        TranscriptDelivery(typer, target_window_provider).deliver(text)
 
     except (FileNotFoundError, RuntimeError) as e:
         logger.error("Transcription failed: %s", e)

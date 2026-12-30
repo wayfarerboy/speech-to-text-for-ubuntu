@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from unittest import mock
 
 import pytest
@@ -323,3 +324,86 @@ class TestConstructor:
         assert client.api_key == "custom-key"
         assert client.model == "custom-model"
         assert client.endpoint == "wss://custom.endpoint/v1/listen"
+
+
+# ── per-segment handler (issue #8) ─────────────────────────────────────
+
+class TestSegmentHandler:
+    """Final segments are delivered to a handler as they arrive."""
+
+    def _connect(self, client, ws):
+        async def _connect(url, **kwargs):
+            return ws
+
+        with mock.patch("websockets.connect", side_effect=_connect):
+            _run(client.connect())
+
+    def test_handler_receives_each_final_segment_before_stop(self):
+        """Two final segments fire the handler twice, before stop()."""
+        ws = _MockWebSocket(messages=[
+            _make_results_msg("hello", is_final=True),
+            _make_results_msg("world", is_final=True),
+        ])
+        received = []
+        client = DeepgramStreamingClient(
+            api_key="test-key", on_segment=received.append,
+        )
+
+        self._connect(client, ws)
+
+        # Delivered during streaming, before stop_and_get_text() is called.
+        assert received == ["hello", "world"]
+
+        text = _run(client.stop_and_get_text())
+        assert text == "hello world"
+        assert received == ["hello", "world"]
+
+    def test_handler_ignores_interim_results(self):
+        """Interim (is_final=false) results never reach the handler."""
+        ws = _MockWebSocket(messages=[
+            _make_results_msg("hel", is_final=False),
+            _make_results_msg("hello", is_final=True),
+            _make_results_msg("hello wor", is_final=False),
+        ])
+        received = []
+        client = DeepgramStreamingClient(
+            api_key="test-key", on_segment=received.append,
+        )
+
+        self._connect(client, ws)
+
+        assert received == ["hello"]
+
+    def test_handler_failure_is_logged_and_stream_continues(self, caplog):
+        """A handler that raises is logged and does not break the stream."""
+        ws = _MockWebSocket(messages=[
+            _make_results_msg("hello", is_final=True),
+            _make_results_msg("world", is_final=True),
+        ])
+
+        def boom(_text):
+            raise RuntimeError("handler exploded")
+
+        client = DeepgramStreamingClient(api_key="test-key", on_segment=boom)
+
+        with caplog.at_level(logging.WARNING):
+            self._connect(client, ws)
+            text = _run(client.stop_and_get_text())
+
+        # Both segments still buffered — the raise broke nothing.
+        assert text == "hello world"
+        assert any(
+            "handler" in r.message.lower() for r in caplog.records
+        ), [r.message for r in caplog.records]
+
+    def test_no_handler_still_accumulates(self):
+        """Without a handler, final segments still accumulate normally."""
+        ws = _MockWebSocket(messages=[
+            _make_results_msg("hello", is_final=True),
+            _make_results_msg("world", is_final=True),
+        ])
+        client = DeepgramStreamingClient(api_key="test-key")
+
+        self._connect(client, ws)
+
+        assert _run(client.stop_and_get_text()) == "hello world"

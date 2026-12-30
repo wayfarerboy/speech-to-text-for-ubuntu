@@ -9,6 +9,6 @@
 - [ ] With Auto-Paste armed and the Target Window alive, the transcript appears in the Target Window followed by Return.
 - [ ] The previously focused window is focused again after delivery.
 - [ ] The transcript is still available in the clipboard.
-- [ ] With Auto-Paste disarmed, no Auto-Paste occurs.
+- [ ] With Auto-Paste disarmed, no Auto-Paste occurs; delivery uses the default focused-window typing.
 - [ ] Minimized and other-desktop Target Windows are activated and previous window/desktop state restored.
 - [ ] Focus swap is as short as possible and types only text and Return.

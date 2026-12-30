@@ -33,11 +33,11 @@ The specific window instance selected to receive **Auto-Paste** output. Its clos
 _Avoid_: Focus window, paste target, destination
 
 **Auto-Paste**:
-Delivering a **Transcription Session**'s text, followed by Return, into the **Target Window**. Disarmed by default.
+Delivering a **Transcription Session**'s text, followed by Return, into the **Target Window**. Opt-in via arming a Target Window; disarmed by default, so sessions type into the focused window as usual.
 _Avoid_: Auto-type, auto-send
 
 **Target Window toggle**:
-Alt + the existing trigger key. Opens KWin's native window picker to arm a **Target Window**; pressing it again while armed disarms back to clipboard-only. Cancelling the picker leaves Auto-Paste disarmed. Mapped by input-remapper to its own dedicated key code, separate from the plain and secondary-language triggers, so Alt never reaches the focused window.
+Alt + the existing trigger key. Opens KWin's native window picker to arm a **Target Window**; pressing it again while armed disarms Auto-Paste and returns delivery to the default focused-window typing. Cancelling the picker leaves Auto-Paste disarmed. Mapped by input-remapper to its own dedicated key code, separate from the plain and secondary-language triggers, so Alt never reaches the focused window.
 _Avoid_: Picker hotkey, window-select combo
 
 **Continuous Feed Session**:

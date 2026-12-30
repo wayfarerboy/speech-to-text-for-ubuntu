@@ -18,7 +18,8 @@ Behaviour:
   Auto-Paste (``auto_paste.py``) briefly focuses the Target Window, types
   the transcript, sends Return after a clean non-empty type, and restores
   the previously focused window.  A closed Target Window clears the
-  binding and falls back to clipboard-only.
+  binding; the transcript remains in the clipboard and the next session
+  returns to focused-window typing.
 
 Continuous Feed Sessions never construct or call this seam — they are
 unaffected by it.

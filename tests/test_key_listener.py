@@ -118,6 +118,27 @@ class TestDemote:
         assert callable(fn)
 
 
+class TestTargetWindowToggleKeycode:
+    def test_keycode_is_distinct_from_primary_and_secondary(self):
+        """The toggle keycode must not collide with KEY_F16/KEY_F17."""
+        assert kl_mod.TARGET_WINDOW_TOGGLE_KEYCODE not in ("KEY_F16", "KEY_F17")
+
+    def test_toggle_async_spawns_daemon_thread(self, monkeypatch):
+        """The toggle runs on its own thread so the read loop never blocks."""
+        calls = []
+
+        def fake_toggle(state_file=None):
+            calls.append(state_file)
+
+        monkeypatch.setattr(kl_mod, "toggle_target_window", fake_toggle)
+
+        thread = kl_mod._toggle_target_window_async("/tmp/some_state.json")
+        assert thread.daemon is True
+        thread.join(timeout=5)
+
+        assert calls == ["/tmp/some_state.json"]
+
+
 class TestHideIndicatorSafe:
     def test_hide_none_pid_noops(self):
         """None PID is a safe no-op."""

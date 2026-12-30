@@ -131,6 +131,32 @@ def main():
             }
         )
 
+    # Alt + trigger toggles the Target Window arm/disarm (#15). Mapped to
+    # its own dedicated output key code (KEY_F18) — distinct from the
+    # plain trigger (KEY_F16) and the reserved secondary-language trigger
+    # (KEY_F17), which are left untouched. input-remapper consumes both
+    # KEY_LEFTALT and the trigger key code as a combination, so Alt never
+    # leaks through to the focused window.
+    mappings.append(
+        {
+            "input_combination": [
+                {
+                    "type": 1,  # EV_KEY
+                    "code": 56,  # KEY_LEFTALT
+                    "origin_hash": origin_hash,
+                },
+                {
+                    "type": 1,
+                    "code": key_code,
+                    "origin_hash": origin_hash,
+                },
+            ],
+            "target_uinput": "keyboard",
+            "output_symbol": "KEY_F18",
+            "mapping_type": "key_macro",
+        }
+    )
+
     preset_path = os.path.join(preset_dir, "transcribe.json")
     with open(preset_path, "w") as f:
         json.dump(mappings, f, indent=4)

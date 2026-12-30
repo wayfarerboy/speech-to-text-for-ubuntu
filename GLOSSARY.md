@@ -36,6 +36,10 @@ _Avoid_: Focus window, paste target, destination
 Delivering a **Transcription Session**'s text, followed by Return, into the **Target Window**. Disarmed by default.
 _Avoid_: Auto-type, auto-send
 
+**Target Window toggle**:
+Alt + the existing trigger key. Opens KWin's native window picker to arm a **Target Window**; pressing it again while armed disarms back to clipboard-only. Cancelling the picker leaves Auto-Paste disarmed. Mapped by input-remapper to its own dedicated key code, separate from the plain and secondary-language triggers, so Alt never reaches the focused window.
+_Avoid_: Picker hotkey, window-select combo
+
 **Continuous Feed Session**:
 One long-running Deepgram stream the user starts and stops explicitly, which emits transcript events instead of typing them. Runs alongside push-to-talk and never touches the focused window.
 _Avoid_: Feed mode session, streaming session (that is push-to-talk's streaming backend)

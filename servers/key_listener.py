@@ -29,6 +29,7 @@ import signal
 import sys
 import subprocess
 import pwd
+import threading
 import time
 
 
@@ -66,6 +67,8 @@ STATIC_XAUTHORITY = config.STATIC_XAUTHORITY
 PROCESS_FOR_XAUTH_COPY = config.PROCESS_FOR_XAUTH_COPY
 PRIMARY_LANGUAGE = config.PRIMARY_LANGUAGE
 SECONDARY_LANGUAGE = config.SECONDARY_LANGUAGE
+TARGET_WINDOW_TOGGLE_KEYCODE = config.TARGET_WINDOW_TOGGLE_KEYCODE
+TARGET_WINDOW_STATE_FILE = config.TARGET_WINDOW_STATE_FILE
 
 # Paths derived from this script's location (no hardcoded home directories).
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +80,7 @@ INDICATOR_SCRIPT = os.path.join(_PROJECT_DIR, "scripts", "recording_indicator.py
 from push_to_talk_session import PushToTalkSession
 from push_to_talk_session_streaming import PushToTalkSessionStreaming
 from indicator_adapter import ProcessIndicator
+from target_window import toggle_target_window
 
 def find_device_by_name(name, retries=10, delay=2):
     """Find /dev/input/event* device matching the given name.
@@ -108,6 +112,23 @@ def _demote(uid, gid):
         os.setgid(gid)
         os.setuid(uid)
     return _drop
+
+
+def _toggle_target_window_async(state_file=TARGET_WINDOW_STATE_FILE):
+    """Run the Target Window arm/disarm toggle on a background thread.
+
+    Opening KWin's interactive window picker can block for an arbitrary
+    amount of time waiting on the user — running it on its own thread
+    keeps the Key Listener's main read loop free to keep recording and
+    typing on the primary/secondary triggers.
+    """
+    thread = threading.Thread(
+        target=toggle_target_window,
+        kwargs={"state_file": state_file},
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def _hide_indicator_safe(pid):
@@ -254,6 +275,14 @@ def main():
 
                 # Ignore key repeats
                 if key.keystate == 2:
+                    continue
+
+                if key.keycode == TARGET_WINDOW_TOGGLE_KEYCODE:
+                    if key.keystate == key.key_down:
+                        logging.info(
+                            "Toggling Target Window (key=%s)", key.keycode
+                        )
+                        _toggle_target_window_async()
                     continue
 
                 if key.keycode in key_map:

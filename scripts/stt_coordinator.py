@@ -21,9 +21,11 @@ import os
 import signal
 import sys
 
+import config
 from transcription_client import TranscriptionClient
 from text_typer import TextTyper
 from transcript_delivery import TranscriptDelivery
+from target_window import load_target_window
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +74,10 @@ def main(audio_file, language="en", indicator_pid=None):
         # 2. Deliver (shared seam — clipboard-only unless a Target
         # Window is armed; see transcript_delivery.py).
         typer = TextTyper()
-        TranscriptDelivery(typer).deliver(text)
+        target_window_provider = lambda: load_target_window(
+            config.TARGET_WINDOW_STATE_FILE
+        )
+        TranscriptDelivery(typer, target_window_provider).deliver(text)
 
     except (FileNotFoundError, RuntimeError) as e:
         logger.error("Transcription failed: %s", e)

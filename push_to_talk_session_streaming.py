@@ -9,6 +9,7 @@ import os
 import subprocess
 import threading
 
+from fifo_audio_reader import FifoAudioReader
 from transcript_delivery import TranscriptDelivery
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ class PushToTalkSessionStreaming:
         # Streaming internals
         self._fifo_path = None
         self._pcm_backup_path = None
-        self._worker_thread = None
+        self._reader_thread = None
         self._stop_event = None
         self._transcript = None
         self._fallback_needed = False
@@ -83,16 +84,16 @@ class PushToTalkSessionStreaming:
             os.unlink(self._fifo_path)
             os.mkfifo(self._fifo_path)
 
-        # Worker that reads the FIFO and feeds Deepgram
+        # Background thread that reads the FIFO and feeds Deepgram.
         self._stop_event = threading.Event()
         self._transcript = None
         self._fallback_needed = False
 
-        self._worker_thread = threading.Thread(
-            target=self._stream_worker,
+        self._reader_thread = threading.Thread(
+            target=self._stream_thread_main,
             daemon=True,
         )
-        self._worker_thread.start()
+        self._reader_thread.start()
 
         # Start arecord writing raw PCM to the FIFO
         self._recording_process = subprocess.Popen(
@@ -122,7 +123,7 @@ class PushToTalkSessionStreaming:
         self._state = "transcribing"
         self._indicator.show("processing")
 
-        # Signal worker to stop reading — must happen BEFORE terminating
+        # Signal the reader thread to stop — must happen BEFORE terminating
         # arecord, otherwise arecord may block in FIFO open() forever.
         self._stop_event.set()
 
@@ -136,10 +137,10 @@ class PushToTalkSessionStreaming:
             self._recording_process.wait(timeout=3)
         self._recording_process = None
 
-        if self._worker_thread and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=15)
-            if self._worker_thread.is_alive():
-                logger.warning("Worker thread did not stop after 15s — forcing fallback")
+        if self._reader_thread and self._reader_thread.is_alive():
+            self._reader_thread.join(timeout=15)
+            if self._reader_thread.is_alive():
+                logger.warning("Reader thread did not stop after 15s — forcing fallback")
                 self._fallback_needed = True
 
         self._indicator.hide()
@@ -170,9 +171,9 @@ class PushToTalkSessionStreaming:
         self._current_language = None
         return text
 
-    # ── worker (runs in background thread) ────────────────────────
+    # ── background thread entry point ─────────────────────────────
 
-    def _stream_worker(self):
+    def _stream_thread_main(self):
         """Connect Deepgram, read FIFO → feed audio, drain on stop."""
         try:
             dg = self._dg_factory()
@@ -212,38 +213,30 @@ class PushToTalkSessionStreaming:
                 self._fallback_needed = True
 
     def _feed_fifo_to_deepgram(self, dg):
-        """Read FIFO chunks, tee to backup, feed to Deepgram."""
+        """Read FIFO chunks, tee to backup, feed each to Deepgram as it
+        arrives — no buffering delay before the first chunk is sent.
+        """
+        reader = FifoAudioReader(self._fifo_path, self._stop_event)
         with open(self._pcm_backup_path, "wb") as backup:
-            with open(self._fifo_path, "rb") as fifo:
-                while not self._stop_event.is_set():
-                    chunk = fifo.read(8192)
-                    if not chunk:
-                        break
-                    backup.write(chunk)
-                    try:
-                        _run_async(dg.feed_audio_async(chunk))
-                    except Exception:
-                        self._fallback_needed = True
-                        self._drain_fifo_to_backup(fifo, backup)
-                        return
+            def on_chunk(chunk):
+                backup.write(chunk)
+                if self._fallback_needed:
+                    return
+                try:
+                    _run_async(dg.feed_audio_async(chunk))
+                except Exception:
+                    self._fallback_needed = True
+
+            reader.read_chunks(on_chunk)
 
     def _capture_pcm_only(self):
         """Read FIFO into backup file (no Deepgram — already failed)."""
         try:
+            reader = FifoAudioReader(self._fifo_path, self._stop_event)
             with open(self._pcm_backup_path, "wb") as backup:
-                with open(self._fifo_path, "rb") as fifo:
-                    self._drain_fifo_to_backup(fifo, backup)
+                reader.read_chunks(backup.write)
         except Exception:
             pass
-
-    @staticmethod
-    def _drain_fifo_to_backup(fifo, backup):
-        """Read remaining data from *fifo* into *backup* until stopped."""
-        while True:
-            chunk = fifo.read(8192)
-            if not chunk:
-                break
-            backup.write(chunk)
 
     # ── fallback transcription ────────────────────────────────────
 

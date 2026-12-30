@@ -28,6 +28,14 @@ _Avoid_: Recording indicator, overlay
 The typing mechanism that injects text into the focused window via `xdotool` (X11) or `wtype` (Wayland). Part of the coordinator, not a separate process.
 _Avoid_: Text typer, key injector
 
+**Target Window**:
+The specific window instance selected to receive **Auto-Paste** output. Its closure clears the selection.
+_Avoid_: Focus window, paste target, destination
+
+**Auto-Paste**:
+Delivering a **Transcription Session**'s text, followed by Return, into the **Target Window**. Disarmed by default.
+_Avoid_: Auto-type, auto-send
+
 **Continuous Feed Session**:
 One long-running Deepgram stream the user starts and stops explicitly, which emits transcript events instead of typing them. Runs alongside push-to-talk and never touches the focused window.
 _Avoid_: Feed mode session, streaming session (that is push-to-talk's streaming backend)

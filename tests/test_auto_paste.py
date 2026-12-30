@@ -576,7 +576,10 @@ class TestKWinScripts:
         assert "workspace.activeWindow" in script
         assert "workspace.currentDesktop" in script
         assert '"|captured|"' in script
-        assert "writeConfig" in script
+        assert "print(" in script
+        assert "print(RESULT_KEY" in script
+        assert "writeConfig" not in script
+        assert "workspace.stackingOrder" in script
 
     def test_activate_script_handles_minimized_and_other_desktop(self):
         script = build_activate_script("target-uuid", "RESULT", "nonce-1")
@@ -589,7 +592,9 @@ class TestKWinScripts:
         assert "onAllDesktops" in script
         assert '"target_gone"' in script
         assert '"activated"' in script
-        assert "writeConfig" in script
+        assert "print(" in script
+        assert "writeConfig" not in script
+        assert "workspace.stackingOrder" in script
 
     def test_restore_script_restores_window_and_desktop(self):
         script = build_restore_script("prev-window", "prev-desktop")
@@ -599,7 +604,7 @@ class TestKWinScripts:
         assert "workspace.activeWindow = prev" in script
         assert "workspace.currentDesktop = desktop" in script
 
-    def test_window_exists_script_queries_client_list(self):
+    def test_window_exists_script_uses_stacking_order(self):
         script = build_window_exists_script("target-uuid", "RESULT", "nonce-2")
 
         assert '"target-uuid"' in script
@@ -607,18 +612,19 @@ class TestKWinScripts:
         assert "findWindow(WINDOW_ID)" in script
         assert '"exists"' in script
         assert '"gone"' in script
-        assert "writeConfig" in script
+        assert "print(" in script
+        assert "workspace.stackingOrder" in script
+        assert "writeConfig" not in script
 
 
 class TestKWinFocusSwapper:
-    def test_activate_and_restore_through_fake_qdbus(self, tmp_path):
-        config_path = tmp_path / "kwinrc"
-
+    def test_activate_and_restore_through_fake_qdbus(self):
         class FakeQdbusRunner:
             def __init__(self):
                 self.calls = []
                 self.nonce = None
                 self.loaded_scripts = []
+                self.journal = []
 
             def __call__(self, cmd, **kwargs):
                 self.calls.append(cmd)
@@ -640,17 +646,17 @@ class TestKWinFocusSwapper:
                     and cmd[-1] == "org.kde.kwin.Script.run"
                     and self.nonce is not None
                 ):
-                    config_path.write_text(
-                        "STTAutoPasteResult="
+                    self.journal.append(
+                        "js: STTAutoPasteResult|"
                         + self.nonce
-                        + "|activated|prev-uuid|desk-2\n"
+                        + "|activated|prev-uuid|desk-2"
                     )
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
         runner = FakeQdbusRunner()
         swapper = KWinFocusSwapper(
             runner=runner,
-            config_path=str(config_path),
+            journal_reader=lambda since: runner.journal,
             result_timeout=0.2,
             poll_interval=0.001,
         )
@@ -673,10 +679,11 @@ class TestKWinFocusSwapper:
         assert '"prev-uuid"' in restore_source
         assert '"desk-2"' in restore_source
 
-    def test_activate_gone_target_reports_target_gone(self, tmp_path):
-        config_path = tmp_path / "kwinrc"
-
+    def test_activate_gone_target_reports_target_gone(self):
         class FakeQdbusRunner:
+            def __init__(self):
+                self.journal = []
+
             def __call__(self, cmd, **kwargs):
                 if any("loadScript" in part for part in cmd):
                     with open(cmd[-1]) as f:
@@ -693,16 +700,17 @@ class TestKWinFocusSwapper:
                     and cmd[-1] == "org.kde.kwin.Script.run"
                     and getattr(self, "nonce", None) is not None
                 ):
-                    config_path.write_text(
-                        "STTAutoPasteResult="
+                    self.journal.append(
+                        "js: STTAutoPasteResult|"
                         + self.nonce
-                        + "|target_gone|prev-uuid|desk-1\n"
+                        + "|target_gone|prev-uuid|desk-1"
                     )
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
+        runner = FakeQdbusRunner()
         swapper = KWinFocusSwapper(
-            runner=FakeQdbusRunner(),
-            config_path=str(config_path),
+            runner=runner,
+            journal_reader=lambda since: runner.journal,
             result_timeout=0.2,
             poll_interval=0.001,
         )
@@ -718,7 +726,9 @@ class TestDesktopEnvironmentThreading:
     """The desktop-session environment and user credentials reach every
     Auto-Paste subprocess (qdbus6 and xdotool)."""
 
-    def test_desktop_env_reaches_qdbus6_and_xdotool(self, tmp_path, monkeypatch):
+    def test_desktop_env_reaches_qdbus6_journalctl_and_xdotool(
+        self, tmp_path, monkeypatch,
+    ):
         env = {
             "HOME": str(tmp_path),
             "XDG_RUNTIME_DIR": "/run/user/1000",
@@ -726,16 +736,22 @@ class TestDesktopEnvironmentThreading:
             "WAYLAND_DISPLAY": "wayland-0",
             "XAUTHORITY": "/home/desktop/.Xauthority",
         }
-        config_path = tmp_path / "kwinrc"
         calls = []
 
         class RecordingRunner:
             def __init__(self):
                 self.nonce = None
                 self.is_exists_query = False
+                self.journal = []
 
             def __call__(self, cmd, **kwargs):
                 calls.append((cmd, kwargs))
+                if cmd[0] == "journalctl":
+                    return mock.Mock(
+                        returncode=0,
+                        stdout="\n".join(self.journal),
+                        stderr="",
+                    )
                 if cmd[0] == "qdbus6":
                     if any("loadScript" in part for part in cmd):
                         with open(cmd[-1]) as f:
@@ -758,16 +774,15 @@ class TestDesktopEnvironmentThreading:
                         # the activation script so mid-delivery liveness
                         # checks see a live Target Window.
                         if self.is_exists_query:
-                            config_path.write_text(
-                                "STTAutoPasteResult="
-                                + self.nonce
-                                + "|exists\n"
+                            self.journal.append(
+                                "js: STTAutoPasteResult|"
+                                + self.nonce + "|exists"
                             )
                         else:
-                            config_path.write_text(
-                                "STTAutoPasteResult="
+                            self.journal.append(
+                                "js: STTAutoPasteResult|"
                                 + self.nonce
-                                + "|activated|prev-uuid|desk-2\n"
+                                + "|activated|prev-uuid|desk-2"
                             )
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
@@ -776,7 +791,6 @@ class TestDesktopEnvironmentThreading:
         runner = RecordingRunner()
         swapper = KWinFocusSwapper(
             runner=runner,
-            config_path=str(config_path),
             result_timeout=0.2,
             poll_interval=0.001,
             env=env,
@@ -794,10 +808,12 @@ class TestDesktopEnvironmentThreading:
         assert auto_paste.deliver("hello", "target-uuid") is True
 
         qdbus_calls = [kw for cmd, kw in calls if cmd[0] == "qdbus6"]
+        journal_calls = [kw for cmd, kw in calls if cmd[0] == "journalctl"]
         xdotool_calls = [kw for cmd, kw in calls if cmd[0] == "xdotool"]
         assert qdbus_calls, "expected qdbus6 invocations"
+        assert journal_calls, "expected journalctl invocations"
         assert len(xdotool_calls) == 2, "expected type + Return xdotool calls"
-        for kwargs in qdbus_calls + xdotool_calls:
+        for kwargs in qdbus_calls + journal_calls + xdotool_calls:
             assert kwargs["env"] == env
             assert callable(kwargs.get("preexec_fn"))
 
@@ -862,12 +878,11 @@ class TestDesktopEnvironmentThreading:
 
 
 class TestKWinFocusSwapperLiveness:
-    def _swapper_for_status(self, tmp_path, status):
-        config_path = tmp_path / "kwinrc"
-
+    def _swapper_for_status(self, status):
         class FakeQdbusRunner:
             def __init__(self):
                 self.nonce = None
+                self.journal = []
 
             def __call__(self, cmd, **kwargs):
                 if any("loadScript" in part for part in cmd):
@@ -884,32 +899,32 @@ class TestKWinFocusSwapperLiveness:
                     and cmd[-1] == "org.kde.kwin.Script.run"
                     and self.nonce is not None
                 ):
-                    config_path.write_text(
-                        "STTAutoPasteResult="
+                    self.journal.append(
+                        "js: STTAutoPasteResult|"
                         + self.nonce
                         + "|"
                         + status
-                        + "\n"
                     )
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
+        runner = FakeQdbusRunner()
         return KWinFocusSwapper(
-            runner=FakeQdbusRunner(),
-            config_path=str(config_path),
+            runner=runner,
+            journal_reader=lambda since: runner.journal,
             result_timeout=0.2,
             poll_interval=0.001,
         )
 
-    def test_window_exists_true_for_live_target(self, tmp_path):
-        swapper = self._swapper_for_status(tmp_path, "exists")
+    def test_window_exists_true_for_live_target(self):
+        swapper = self._swapper_for_status("exists")
         assert swapper.window_exists("target-uuid") is True
 
-    def test_window_exists_false_for_gone_target(self, tmp_path):
-        swapper = self._swapper_for_status(tmp_path, "gone")
+    def test_window_exists_false_for_gone_target(self):
+        swapper = self._swapper_for_status("gone")
         assert swapper.window_exists("gone-uuid") is False
 
-    def test_window_exists_rejects_unexpected_status(self, tmp_path):
-        swapper = self._swapper_for_status(tmp_path, "bogus")
+    def test_window_exists_rejects_unexpected_status(self):
+        swapper = self._swapper_for_status("bogus")
         with pytest.raises(KWinError):
             swapper.window_exists("target-uuid")
 
@@ -917,12 +932,12 @@ class TestKWinFocusSwapperLiveness:
 class _FailureQdbusRunner:
     """Fake qdbus runner serving capture + configurable activation results."""
 
-    def __init__(self, config_path, activation_suffix):
-        self.config_path = config_path
+    def __init__(self, activation_suffix):
         # None means the activation result never appears (timeout).
         self.activation_suffix = activation_suffix
         self.calls = []
         self.loaded_scripts = []
+        self.journal = []
         self._scripts = {}
         self._current = None
 
@@ -946,21 +961,21 @@ class _FailureQdbusRunner:
             if nonce:
                 if "var TARGET_ID =" in source:
                     if self.activation_suffix is not None:
-                        self.config_path.write_text(
-                            "STTAutoPasteResult="
-                            + nonce + "|" + self.activation_suffix + "\n"
+                        self.journal.append(
+                            "js: STTAutoPasteResult|"
+                            + nonce + "|" + self.activation_suffix
                         )
                 elif "|captured|" in source:
-                    self.config_path.write_text(
-                        "STTAutoPasteResult="
-                        + nonce + "|captured|prev-uuid|desk-2\n"
+                    self.journal.append(
+                        "js: STTAutoPasteResult|"
+                        + nonce + "|captured|prev-uuid|desk-2"
                     )
                 elif "var WINDOW_ID =" in source:
                     # Mid-delivery liveness checks see a live Target
                     # Window; the post-activation failure cases abort
                     # before reaching this query.
-                    self.config_path.write_text(
-                        "STTAutoPasteResult=" + nonce + "|exists\n"
+                    self.journal.append(
+                        "js: STTAutoPasteResult|" + nonce + "|exists"
                     )
         return mock.Mock(returncode=0, stdout="", stderr="")
 
@@ -982,12 +997,12 @@ class TestPostActivationFailureRestoresFocus:
         ids=["timeout", "malformed-result", "unexpected-status"],
     )
     def test_swapper_keeps_captured_focus_when_activation_fails(
-        self, tmp_path, activation_suffix, expected_error,
+        self, activation_suffix, expected_error,
     ):
-        config_path = tmp_path / "kwinrc"
+        runner = _FailureQdbusRunner(activation_suffix)
         swapper = KWinFocusSwapper(
-            runner=_FailureQdbusRunner(config_path, activation_suffix),
-            config_path=str(config_path),
+            runner=runner,
+            journal_reader=lambda since: runner.journal,
             result_timeout=0.05,
             poll_interval=0.001,
         )
@@ -1003,13 +1018,12 @@ class TestPostActivationFailureRestoresFocus:
         ids=["timeout", "malformed-result", "unexpected-status"],
     )
     def test_delivery_restores_focus_and_never_sends_return(
-        self, tmp_path, activation_suffix,
+        self, activation_suffix,
     ):
-        config_path = tmp_path / "kwinrc"
-        qdbus = _FailureQdbusRunner(config_path, activation_suffix)
+        qdbus = _FailureQdbusRunner(activation_suffix)
         swapper = KWinFocusSwapper(
             runner=qdbus,
-            config_path=str(config_path),
+            journal_reader=lambda since: qdbus.journal,
             result_timeout=0.05,
             poll_interval=0.001,
         )
@@ -1041,12 +1055,11 @@ class TestPostActivationFailureRestoresFocus:
         # Transcript remains in the clipboard.
         assert typer.copied == ["hello world"]
 
-    def test_normal_delivery_uses_independently_captured_focus(self, tmp_path):
-        config_path = tmp_path / "kwinrc"
-        qdbus = _FailureQdbusRunner(config_path, "activated||")
+    def test_normal_delivery_uses_independently_captured_focus(self):
+        qdbus = _FailureQdbusRunner("activated||")
         swapper = KWinFocusSwapper(
             runner=qdbus,
-            config_path=str(config_path),
+            journal_reader=lambda since: qdbus.journal,
             result_timeout=0.05,
             poll_interval=0.001,
         )

@@ -36,9 +36,10 @@ import config
 
 logger = logging.getLogger(__name__)
 
-# KWin's scripting API has no return value for a loaded script.  Scripts
-# report their result through the script config store (kwinrc) under this
-# key as ``<nonce>|<status>|<prevWindow>|<prevDesktop>``.
+# KWin's scripting API has no return value for a loaded script, and
+# writeConfig is not part of the KWin scripting API.  Scripts report their
+# result with print() under this marker; KWin logs it to the user journal
+# as ``js: STTAutoPasteResult|<nonce>|<status>|...``.
 _RESULT_KEY = "STTAutoPasteResult"
 
 
@@ -95,7 +96,7 @@ class KWinFocusSwapper:
     def __init__(
         self,
         runner=subprocess.run,
-        config_path=None,
+        journal_reader=None,
         timeout=None,
         result_timeout=2.0,
         poll_interval=0.02,
@@ -104,7 +105,7 @@ class KWinFocusSwapper:
         user_gid=None,
     ):
         self._runner = runner
-        self._config_path = config_path
+        self._journal_reader = journal_reader
         self._timeout = timeout if timeout is not None else config.TYPING_TIMEOUT
         self._result_timeout = result_timeout
         self._poll_interval = poll_interval
@@ -132,8 +133,9 @@ class KWinFocusSwapper:
         """
         nonce = uuid.uuid4().hex
         script = build_capture_script(_RESULT_KEY, nonce)
+        since = time.time() - 2
         self._run_script(script)
-        raw = self._wait_for_result(nonce)
+        raw = self._wait_for_result(nonce, since)
         _status, prev_window, prev_desktop = _parse_result(raw, nonce)
         return FocusState(prev_window, prev_desktop)
 
@@ -149,8 +151,9 @@ class KWinFocusSwapper:
         self._previous_focus = previous
         nonce = uuid.uuid4().hex
         script = build_activate_script(target_window_id, _RESULT_KEY, nonce)
+        since = time.time() - 2
         self._run_script(script)
-        raw = self._wait_for_result(nonce)
+        raw = self._wait_for_result(nonce, since)
         status, _prev_window, _prev_desktop = _parse_result(raw, nonce)
         if status == "activated":
             return ActivationResult(
@@ -180,8 +183,9 @@ class KWinFocusSwapper:
         """
         nonce = uuid.uuid4().hex
         script = build_window_exists_script(window_id, _RESULT_KEY, nonce)
+        since = time.time() - 2
         self._run_script(script)
-        raw = self._wait_for_result(nonce)
+        raw = self._wait_for_result(nonce, since)
         return _parse_exists_result(raw, nonce)
 
     # ── internal ──────────────────────────────────────────────────
@@ -253,24 +257,58 @@ class KWinFocusSwapper:
             except OSError:
                 pass
 
-    def _wait_for_result(self, nonce):
+    def _journal_output(self, since):
+        """Return printed KWin script output logged since *since*."""
+        if self._journal_reader is not None:
+            return self._journal_reader(since)
+        cmd = [
+            "journalctl",
+            "--user",
+            "--since",
+            "@%d" % int(since),
+            "--no-pager",
+            "-o",
+            "cat",
+        ]
+        try:
+            result = _run_for_user(
+                self._runner,
+                cmd,
+                self._env,
+                self._uid,
+                self._gid,
+                capture_output=True,
+                text=True,
+                timeout=self._timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise KWinError("journalctl timed out: %s" % exc) from exc
+        except Exception as exc:
+            raise KWinError("journalctl failed: %s" % exc) from exc
+        returncode = getattr(result, "returncode", 0)
+        if isinstance(returncode, int) and returncode != 0:
+            stderr = getattr(result, "stderr", "") or ""
+            raise KWinError(
+                "journalctl exited %s: %s" % (returncode, stderr.strip())
+            )
+        return getattr(result, "stdout", "") or ""
+
+    def _wait_for_result(self, nonce, since):
         deadline = time.monotonic() + self._result_timeout
-        path = self._config_path or _default_kwinrc_path(self._env)
+        marker = _RESULT_KEY + "|"
         prefix = nonce + "|"
         while True:
-            try:
-                with open(path) as f:
-                    lines = f.readlines()
-            except OSError:
-                lines = []
+            output = self._journal_output(since)
+            lines = (
+                output.splitlines()
+                if isinstance(output, str)
+                else list(output or [])
+            )
             for line in reversed(lines):
-                match = re.match(
-                    r"^\s*%s\s*=\s*(.*?)\s*$" % re.escape(_RESULT_KEY),
-                    line,
-                )
-                if not match:
+                index = line.find(marker)
+                if index < 0:
                     continue
-                value = _unquote_config_value(match.group(1))
+                value = line[index + len(marker):].strip()
                 if value.startswith(prefix):
                     return value
             if time.monotonic() >= deadline:
@@ -565,7 +603,12 @@ _JS_HELPERS = r"""
   }
   function findWindow(id) {
     if (!id) { return null; }
-    var windows = workspace.clientList();
+    var windows = [];
+    if (workspace.stackingOrder) {
+      windows = workspace.stackingOrder;
+    } else if (workspace.clientList) {
+      windows = workspace.clientList();
+    }
     for (var i = 0; i < windows.length; i++) {
       if (windowId(windows[i]) === id) { return windows[i]; }
     }
@@ -600,8 +643,8 @@ def build_capture_script(result_key, nonce):
   var prev = workspace.activeWindow;
   var prevWindow = windowId(prev);
   var prevDesktop = desktopId(workspace.currentDesktop);
-  writeConfig(RESULT_KEY, NONCE + "|captured|" +
-              prevWindow + "|" + prevDesktop);
+  print(RESULT_KEY + "|" + NONCE + "|captured|" +
+        prevWindow + "|" + prevDesktop);
 })();
 """
     ) % (key_literal, nonce_literal)
@@ -639,7 +682,7 @@ def build_activate_script(target_window_id, result_key, nonce):
     workspace.activeWindow = target;
     status = "activated";
   }
-  writeConfig(RESULT_KEY, NONCE + "|" + status + "||");
+  print(RESULT_KEY + "|" + NONCE + "|" + status + "||");
 })();
 """
     ) % (target_literal, key_literal, nonce_literal)
@@ -686,30 +729,10 @@ def build_window_exists_script(window_id, result_key, nonce):
   var RESULT_KEY = %s;
   var NONCE = %s;
   var status = findWindow(WINDOW_ID) ? "exists" : "gone";
-  writeConfig(RESULT_KEY, NONCE + "|" + status);
+  print(RESULT_KEY + "|" + NONCE + "|" + status);
 })();
 """
     ) % (window_literal, key_literal, nonce_literal)
-
-
-def _default_kwinrc_path(env=None):
-    env = env if env is not None else os.environ
-    base = env.get("XDG_CONFIG_HOME")
-    if not base:
-        home = env.get("HOME")
-        if home:
-            base = os.path.join(home, ".config")
-        else:
-            base = os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "kwinrc")
-
-
-def _unquote_config_value(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
-        value = value[1:-1]
-        value = value.replace(r"\"", '"').replace(r"\\", "\\")
-    return value
 
 
 def _parse_exists_result(raw, nonce):

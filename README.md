@@ -321,9 +321,13 @@ xdotool keyup Control_L Control_R Alt_L Alt_R Shift_L Shift_R Super_L Super_R Me
 
 ### XWayland input permission prompt
 
-On KDE Plasma Wayland, xdotool may trigger a permission dialog.  Set
-`AllowXwaylandGrab=true` in `~/.config/kwinrc` under the `[Xwayland]`
-section, then log out and back in.
+On KDE Plasma Wayland, xdotool may trigger a permission dialog. Set
+`XwaylandEisNoPrompt=true` in `~/.config/kwinrc` under the `[Xwayland]`
+section, then reload KWin (or log out and back in):
+
+```bash
+qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure
+```
 
 ### Indicator shows no spectrogram
 

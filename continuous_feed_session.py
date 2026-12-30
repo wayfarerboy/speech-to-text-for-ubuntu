@@ -6,7 +6,7 @@ sink (stdout, a file, or a downstream process), a ``ping`` heartbeat is
 emitted after a silent spell, and stopping writes a final ``bye``.
 
 The microphone is captured by ``arecord`` writing raw PCM into a FIFO; a
-worker thread reads the FIFO and feeds Deepgram.  The indicator stays
+background thread reads the FIFO and feeds Deepgram.  The indicator stays
 visible for the whole session.
 
 Failures are recorded in :attr:`ContinuousFeedSession.failure` by exception
@@ -24,6 +24,7 @@ import threading
 import time
 
 import feed_events
+from fifo_audio_reader import FifoAudioReader
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +38,6 @@ ARECORD_ARGS = [
 
 DEFAULT_HEARTBEAT_INTERVAL = 5.0  # seconds of silence before a ping
 
-# The FIFO is opened non-blocking and read in short polls, so a reader parked
-# before a writer ever attached (a failed start) can still observe the stop
-# event instead of blocking forever inside open()/read().
-FIFO_POLL_INTERVAL = 0.05  # seconds between FIFO reads while idle
 
 
 class ContinuousFeedSession:
@@ -78,6 +75,7 @@ class ContinuousFeedSession:
         self._stream_thread = None
         self._heartbeat_thread = None
         self._stop_event = None
+        self._reader = None
         self._last_event_at = None
         self._input_ended = False
         self._aborted = False
@@ -169,7 +167,7 @@ class ContinuousFeedSession:
     def stop(self, reason=feed_events.REASON_USER):
         """End the feed: drain the stream, write ``bye``, clean up.
 
-        Idempotent, and safe to call from the worker thread.
+        Idempotent, and safe to call from the stream thread.
         """
         if self._state in ("idle", "stopped") or self._stopping:
             return
@@ -245,7 +243,7 @@ class ContinuousFeedSession:
             return
         self._write(feed_events.line(text))
 
-    # ── worker thread ─────────────────────────────────────────────
+    # ── stream thread ─────────────────────────────────────────────
 
     def _stream_thread_main(self):
         """Connect Deepgram, read the FIFO, feed audio, drain on stop."""
@@ -285,81 +283,44 @@ class ContinuousFeedSession:
         except Exception as exc:
             logger.warning("Deepgram drain failed: %s", exc)
 
+    def _get_reader(self):
+        if self._reader is None:
+            self._reader = FifoAudioReader(
+                self._fifo_path, self._stop_event,
+                recorder_exited=self._recorder_exited,
+            )
+        return self._reader
+
     def _open_fifo(self):
-        """Open the FIFO for reading without ever parking forever.
-
-        A bare blocking ``open()`` on a FIFO waits until a writer appears,
-        which is uncancellable: a failed start (no ``arecord``) would leave
-        this reader stuck inside the open for good.  Opening non-blocking
-        returns at once even with no writer, so the caller can poll for data
-        while honouring the stop event.
-        """
-        try:
-            return open(self._fifo_path, "rb", buffering=0,
-                        opener=self._nonblocking_opener)
-        except OSError as exc:
-            if not self._stop_event.is_set():
-                logger.warning("Opening feed FIFO failed: %s", exc)
-            return None
-
-    @staticmethod
-    def _nonblocking_opener(path, flags):
-        return os.open(path, flags | os.O_NONBLOCK)
+        """Open the shared FIFO reader's handle (see ``FifoAudioReader``)."""
+        handle = self._get_reader().open()
+        if handle is None and not self._stop_event.is_set():
+            logger.warning("Opening feed FIFO failed")
+        return handle
 
     def _feed_fifo(self, dg):
         """Read FIFO chunks and feed them to Deepgram until stopped."""
         if self._aborted:
             return
-        fifo = self._open_fifo()
-        if fifo is None:
+
+        def on_chunk(chunk):
+            try:
+                _run_async(dg.feed_audio_async(chunk))
+            except Exception as exc:
+                self._fail(exc)
+                raise
+
+        reader = self._get_reader()
+        try:
+            reader.read_chunks(on_chunk, is_aborted=lambda: self._aborted,
+                                open_fn=self._open_fifo)
+        except Exception:
+            # Failure already recorded by on_chunk via self._fail().
             return
-        started = False
-        with fifo:
-            while True:
-                if self._aborted:
-                    break
-                try:
-                    chunk = fifo.read(8192)
-                except BlockingIOError:
-                    chunk = None
 
-                if chunk:
-                    started = True
-                    try:
-                        _run_async(dg.feed_audio_async(chunk))
-                    except Exception as exc:
-                        self._fail(exc)
-                        return
-                    continue
-
-                if chunk == b"":
-                    # FIFO read EOF: no writer is attached (or none is left).
-                    if started:
-                        # The writer closed under us: the input ended.
-                        if not self._stop_event.is_set():
-                            self._input_ended = True
-                            logger.info("Audio input ended — feed should stop")
-                        break
-                    if self._stop_event.is_set() or self._aborted:
-                        # Starting failed, or we are stopping before any audio
-                        # arrived: nothing left to drain.
-                        break
-                    if self._recorder_exited():
-                        # arecord came up and exited without opening the FIFO
-                        # (e.g. a busy device): the input never started.
-                        self._input_ended = True
-                        logger.info("Audio input ended — feed should stop")
-                        break
-                    # No writer has opened the FIFO yet (arecord is still
-                    # starting): wait for the stop event rather than park in a
-                    # blocking open forever.
-                    self._stop_event.wait(FIFO_POLL_INTERVAL)
-                    continue
-
-                # Writer attached but no audio queued yet: wait briefly,
-                # staying responsive to the stop event.  While stopping keep
-                # reading until the recorder closes, so the tail is drained.
-                self._stop_event.wait(FIFO_POLL_INTERVAL)
+        if reader.input_ended:
+            self._input_ended = True
+            logger.info("Audio input ended — feed should stop")
 
     def _heartbeat_loop(self):
         """Ping on silence for as long as the session is feeding."""
@@ -405,7 +366,7 @@ class ContinuousFeedSession:
         thread = self._stream_thread
         if thread is None:
             return
-        # Never join ourselves: stop() can be triggered from the worker.
+        # Never join ourselves: stop() can be triggered from the stream thread.
         if thread is threading.current_thread():
             self._stream_thread = None
             return

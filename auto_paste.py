@@ -110,6 +110,31 @@ class KWinFocusSwapper:
         self._env = env or os.environ
         self._uid = user_uid
         self._gid = user_gid
+        self._previous_focus = None
+
+    @property
+    def previous_focus(self):
+        """Previously focused state captured for the latest activation.
+
+        It is captured before the activation script runs and retained
+        even when activation fails (result timeout, malformed result,
+        or unexpected status), so callers can still restore focus.
+        """
+        return self._previous_focus
+
+    def capture_focus(self):
+        """Query KWin for the active window and virtual desktop.
+
+        This is deliberately separate from the activation script's
+        result channel: if the activation result never arrives or is
+        unusable, this snapshot is still available for restoration.
+        """
+        nonce = uuid.uuid4().hex
+        script = build_capture_script(_RESULT_KEY, nonce)
+        self._run_script(script)
+        raw = self._wait_for_result(nonce)
+        _status, prev_window, prev_desktop = _parse_result(raw, nonce)
+        return FocusState(prev_window, prev_desktop)
 
     def activate(self, target_window_id):
         """Capture previous focus and activate *target_window_id*.
@@ -118,12 +143,14 @@ class KWinFocusSwapper:
         when KWin reports the Target Window no longer exists; in that
         case no window was activated.
         """
+        self._previous_focus = None
+        previous = self.capture_focus()
+        self._previous_focus = previous
         nonce = uuid.uuid4().hex
         script = build_activate_script(target_window_id, _RESULT_KEY, nonce)
         self._run_script(script)
         raw = self._wait_for_result(nonce)
-        status, prev_window, prev_desktop = _parse_result(raw, nonce)
-        previous = FocusState(prev_window, prev_desktop)
+        status, _prev_window, _prev_desktop = _parse_result(raw, nonce)
         if status == "activated":
             return ActivationResult(
                 activated=True, target_gone=False, previous=previous,
@@ -357,8 +384,15 @@ class AutoPaste:
             )
             return False
         finally:
-            if previous is not None:
-                self._restore_focus(previous)
+            restore_state = previous
+            if restore_state is None:
+                # Activation failed before returning a result (timeout,
+                # malformed result, unexpected status).  The swapper
+                # captured focus independently before moving focus, so
+                # restore from that snapshot.
+                restore_state = getattr(self._kwin, "previous_focus", None)
+            if restore_state is not None:
+                self._restore_focus(restore_state)
 
     # ── internal ──────────────────────────────────────────────────
 
@@ -551,8 +585,28 @@ _JS_HELPERS = r"""
 """
 
 
+def build_capture_script(result_key, nonce):
+    """Return a KWin script capturing the active window and desktop."""
+    key_literal = json.dumps(str(result_key))
+    nonce_literal = json.dumps(str(nonce))
+    return (
+        "(function () {\n"
+        + _JS_HELPERS
+        + r"""
+  var RESULT_KEY = %s;
+  var NONCE = %s;
+  var prev = workspace.activeWindow;
+  var prevWindow = windowId(prev);
+  var prevDesktop = desktopId(workspace.currentDesktop);
+  writeConfig(RESULT_KEY, NONCE + "|captured|" +
+              prevWindow + "|" + prevDesktop);
+})();
+"""
+    ) % (key_literal, nonce_literal)
+
+
 def build_activate_script(target_window_id, result_key, nonce):
-    """Return a KWin script capturing focus and activating the target."""
+    """Return a KWin script activating the target window."""
     target_literal = json.dumps(str(target_window_id))
     key_literal = json.dumps(str(result_key))
     nonce_literal = json.dumps(str(nonce))
@@ -563,9 +617,6 @@ def build_activate_script(target_window_id, result_key, nonce):
   var TARGET_ID = %s;
   var RESULT_KEY = %s;
   var NONCE = %s;
-  var prev = workspace.activeWindow;
-  var prevWindow = windowId(prev);
-  var prevDesktop = desktopId(workspace.currentDesktop);
   var target = findWindow(TARGET_ID);
   var status = "target_gone";
   if (target) {
@@ -586,8 +637,7 @@ def build_activate_script(target_window_id, result_key, nonce):
     workspace.activeWindow = target;
     status = "activated";
   }
-  writeConfig(RESULT_KEY, NONCE + "|" + status + "|" +
-              prevWindow + "|" + prevDesktop);
+  writeConfig(RESULT_KEY, NONCE + "|" + status + "||");
 })();
 """
     ) % (target_literal, key_literal, nonce_literal)

@@ -14,6 +14,7 @@ from auto_paste import (
     KWinError,
     KWinFocusSwapper,
     build_activate_script,
+    build_capture_script,
     build_restore_script,
     build_window_exists_script,
 )
@@ -569,6 +570,14 @@ class TestTargetLossMidDelivery:
 
 
 class TestKWinScripts:
+    def test_capture_script_captures_active_window_and_desktop(self):
+        script = build_capture_script("RESULT", "nonce-1")
+
+        assert "workspace.activeWindow" in script
+        assert "workspace.currentDesktop" in script
+        assert '"|captured|"' in script
+        assert "writeConfig" in script
+
     def test_activate_script_handles_minimized_and_other_desktop(self):
         script = build_activate_script("target-uuid", "RESULT", "nonce-1")
 
@@ -903,3 +912,159 @@ class TestKWinFocusSwapperLiveness:
         swapper = self._swapper_for_status(tmp_path, "bogus")
         with pytest.raises(KWinError):
             swapper.window_exists("target-uuid")
+
+
+class _FailureQdbusRunner:
+    """Fake qdbus runner serving capture + configurable activation results."""
+
+    def __init__(self, config_path, activation_suffix):
+        self.config_path = config_path
+        # None means the activation result never appears (timeout).
+        self.activation_suffix = activation_suffix
+        self.calls = []
+        self.loaded_scripts = []
+        self._scripts = {}
+        self._current = None
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(cmd)
+        if any("loadScript" in part for part in cmd):
+            script_path = cmd[-1]
+            with open(script_path) as f:
+                source = f.read()
+            self.loaded_scripts.append(source)
+            match = re.search(r'var NONCE = "([0-9a-f]+)";', source)
+            nonce = match.group(1) if match else None
+            script_id = len(self._scripts) + 1
+            self._scripts[script_id] = (source, nonce)
+            self._current = script_id
+            return mock.Mock(
+                returncode=0, stdout="%s\n" % script_id, stderr="",
+            )
+        if any("Script.run" in part for part in cmd):
+            source, nonce = self._scripts.get(self._current, ("", None))
+            if nonce:
+                if "var TARGET_ID =" in source:
+                    if self.activation_suffix is not None:
+                        self.config_path.write_text(
+                            "STTAutoPasteResult="
+                            + nonce + "|" + self.activation_suffix + "\n"
+                        )
+                elif "|captured|" in source:
+                    self.config_path.write_text(
+                        "STTAutoPasteResult="
+                        + nonce + "|captured|prev-uuid|desk-2\n"
+                    )
+                elif "var WINDOW_ID =" in source:
+                    # Mid-delivery liveness checks see a live Target
+                    # Window; the post-activation failure cases abort
+                    # before reaching this query.
+                    self.config_path.write_text(
+                        "STTAutoPasteResult=" + nonce + "|exists\n"
+                    )
+        return mock.Mock(returncode=0, stdout="", stderr="")
+
+
+_POST_ACTIVATION_FAILURES = [
+    (None, "Timed out waiting for KWin activation result"),
+    ("broken", "Malformed KWin activation result"),
+    (
+        "exploded|prev-uuid|desk-2",
+        "unexpected activation status",
+    ),
+]
+
+
+class TestPostActivationFailureRestoresFocus:
+    @pytest.mark.parametrize(
+        "activation_suffix, expected_error",
+        _POST_ACTIVATION_FAILURES,
+        ids=["timeout", "malformed-result", "unexpected-status"],
+    )
+    def test_swapper_keeps_captured_focus_when_activation_fails(
+        self, tmp_path, activation_suffix, expected_error,
+    ):
+        config_path = tmp_path / "kwinrc"
+        swapper = KWinFocusSwapper(
+            runner=_FailureQdbusRunner(config_path, activation_suffix),
+            config_path=str(config_path),
+            result_timeout=0.05,
+            poll_interval=0.001,
+        )
+
+        with pytest.raises(KWinError, match=expected_error):
+            swapper.activate("target-uuid")
+
+        assert swapper.previous_focus == FocusState("prev-uuid", "desk-2")
+
+    @pytest.mark.parametrize(
+        "activation_suffix",
+        [suffix for suffix, _error in _POST_ACTIVATION_FAILURES],
+        ids=["timeout", "malformed-result", "unexpected-status"],
+    )
+    def test_delivery_restores_focus_and_never_sends_return(
+        self, tmp_path, activation_suffix,
+    ):
+        config_path = tmp_path / "kwinrc"
+        qdbus = _FailureQdbusRunner(config_path, activation_suffix)
+        swapper = KWinFocusSwapper(
+            runner=qdbus,
+            config_path=str(config_path),
+            result_timeout=0.05,
+            poll_interval=0.001,
+        )
+        events = []
+        typer = _RecordingTyper(events)
+        xdotool = FakeXdotoolRunner(events=events)
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=swapper, runner=xdotool),
+        )
+
+        delivery.deliver("hello world")  # must not raise
+
+        # Activation script ran (focus may already have moved).
+        assert any("var TARGET_ID =" in s for s in qdbus.loaded_scripts)
+        # No typing and therefore no Return was sent.
+        assert xdotool.calls == []
+        assert not any(
+            cmd[:2] == ["xdotool", "key"] for cmd in xdotool.calls
+        )
+        # Restore ran for the independently captured previous focus.
+        restore_scripts = [
+            s for s in qdbus.loaded_scripts if "var PREV_WINDOW =" in s
+        ]
+        assert restore_scripts
+        assert '"prev-uuid"' in restore_scripts[-1]
+        assert '"desk-2"' in restore_scripts[-1]
+        # Transcript remains in the clipboard.
+        assert typer.copied == ["hello world"]
+
+    def test_normal_delivery_uses_independently_captured_focus(self, tmp_path):
+        config_path = tmp_path / "kwinrc"
+        qdbus = _FailureQdbusRunner(config_path, "activated||")
+        swapper = KWinFocusSwapper(
+            runner=qdbus,
+            config_path=str(config_path),
+            result_timeout=0.05,
+            poll_interval=0.001,
+        )
+        xdotool = FakeXdotoolRunner()
+        typer = FakeTyper()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=swapper, runner=xdotool),
+        )
+
+        delivery.deliver("hello world")
+
+        assert [cmd[1] for cmd in xdotool.calls] == ["type", "key"]
+        assert typer.copied == ["hello world"]
+        restore_scripts = [
+            s for s in qdbus.loaded_scripts if "var PREV_WINDOW =" in s
+        ]
+        assert restore_scripts
+        assert '"prev-uuid"' in restore_scripts[-1]
+        assert '"desk-2"' in restore_scripts[-1]

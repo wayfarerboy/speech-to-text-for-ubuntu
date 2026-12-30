@@ -581,3 +581,47 @@ class TestPcmToWav:
             assert wf.getsampwidth() == 2
             assert wf.getframerate() == 16000
             assert wf.readframes(160) == pcm_data
+
+
+# ── desktop environment threading ─────────────────────────────────────
+
+class TestDesktopEnvironmentThreading:
+    def test_stop_threads_env_and_credentials_to_transcript_delivery(
+        self, monkeypatch,
+    ):
+        fake_proc = _fake_popen()
+        monkeypatch.setattr(subprocess, "Popen",
+                            mock.MagicMock(return_value=fake_proc))
+        monkeypatch.setattr(os, "mkfifo", mock.MagicMock())
+        monkeypatch.setattr(os, "unlink", mock.MagicMock())
+        thread_mock = mock.MagicMock()
+        thread_mock.is_alive.return_value = False
+        monkeypatch.setattr(threading, "Thread",
+                            mock.MagicMock(return_value=thread_mock))
+
+        env = {
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "XAUTHORITY": "/home/desktop/.Xauthority",
+        }
+        typer = FakeTyper()
+        session = _streaming_session(
+            typer=typer,
+            env=env,
+            user_uid=1000,
+            user_gid=1000,
+        )
+
+        with mock.patch(
+            "push_to_talk_session_streaming.TranscriptDelivery",
+        ) as mock_delivery_cls:
+            session.start("en")
+            session._transcript = "hello desktop"
+            session.stop()
+
+        mock_delivery_cls.assert_called_once()
+        args, kwargs = mock_delivery_cls.call_args
+        assert args[0] is typer
+        assert kwargs["env"] == env
+        assert kwargs["user_uid"] == 1000
+        assert kwargs["user_gid"] == 1000

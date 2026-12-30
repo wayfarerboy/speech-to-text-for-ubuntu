@@ -59,6 +59,28 @@ class KWinError(RuntimeError):
     """KWin scripting call failed."""
 
 
+def _run_for_user(runner, cmd, env, user_uid, user_gid, **kwargs):
+    """Run *cmd* with the desktop-session *env*, demoting when needed.
+
+    Mirrors ``TextTyper._run_as_user``: only demote when the target user
+    differs from the current effective user (e.g. the Key Listener runs
+    as root but the desktop session belongs to a regular user).
+    """
+    popen_kwargs = {"env": env}
+    popen_kwargs.update(kwargs)
+    if (
+        user_uid is not None
+        and user_gid is not None
+        and os.geteuid() != user_uid
+    ):
+        def _drop():
+            os.setgid(user_gid)
+            os.setuid(user_uid)
+
+        popen_kwargs["preexec_fn"] = _drop
+    return runner(cmd, **popen_kwargs)
+
+
 class KWinFocusSwapper:
     """Activate a Target Window and restore the previous focus via KWin.
 
@@ -73,12 +95,18 @@ class KWinFocusSwapper:
         timeout=None,
         result_timeout=2.0,
         poll_interval=0.02,
+        env=None,
+        user_uid=None,
+        user_gid=None,
     ):
         self._runner = runner
         self._config_path = config_path
         self._timeout = timeout if timeout is not None else config.TYPING_TIMEOUT
         self._result_timeout = result_timeout
         self._poll_interval = poll_interval
+        self._env = env or os.environ
+        self._uid = user_uid
+        self._gid = user_gid
 
     def activate(self, target_window_id):
         """Capture previous focus and activate *target_window_id*.
@@ -118,8 +146,12 @@ class KWinFocusSwapper:
     def _qdbus(self, args):
         cmd = ["qdbus6", "org.kde.KWin"] + list(args)
         try:
-            result = self._runner(
+            result = _run_for_user(
+                self._runner,
                 cmd,
+                self._env,
+                self._uid,
+                self._gid,
                 capture_output=True,
                 text=True,
                 timeout=self._timeout,
@@ -180,7 +212,7 @@ class KWinFocusSwapper:
 
     def _wait_for_result(self, nonce):
         deadline = time.monotonic() + self._result_timeout
-        path = self._config_path or _default_kwinrc_path()
+        path = self._config_path or _default_kwinrc_path(self._env)
         prefix = nonce + "|"
         while True:
             try:
@@ -214,11 +246,21 @@ class AutoPaste:
         runner=subprocess.run,
         clear_target_window=None,
         timeout=None,
+        env=None,
+        user_uid=None,
+        user_gid=None,
     ):
         self._runner = runner
         self._timeout = timeout if timeout is not None else config.TYPING_TIMEOUT
+        self._env = env or os.environ
+        self._uid = user_uid
+        self._gid = user_gid
         self._kwin = kwin if kwin is not None else KWinFocusSwapper(
-            runner=runner, timeout=self._timeout,
+            runner=runner,
+            timeout=self._timeout,
+            env=self._env,
+            user_uid=user_uid,
+            user_gid=user_gid,
         )
         self._clear_target_window = clear_target_window or (lambda: None)
 
@@ -308,8 +350,12 @@ class AutoPaste:
     def _run_xdotool(self, args, action):
         cmd = ["xdotool"] + args
         try:
-            result = self._runner(
+            result = _run_for_user(
+                self._runner,
                 cmd,
+                self._env,
+                self._uid,
+                self._gid,
                 timeout=self._timeout,
                 check=True,
                 capture_output=True,
@@ -463,10 +509,15 @@ def build_restore_script(previous_window_id, previous_desktop_id):
     ) % (window_literal, desktop_literal)
 
 
-def _default_kwinrc_path():
-    base = os.environ.get("XDG_CONFIG_HOME")
+def _default_kwinrc_path(env=None):
+    env = env if env is not None else os.environ
+    base = env.get("XDG_CONFIG_HOME")
     if not base:
-        base = os.path.join(os.path.expanduser("~"), ".config")
+        home = env.get("HOME")
+        if home:
+            base = os.path.join(home, ".config")
+        else:
+            base = os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "kwinrc")
 
 

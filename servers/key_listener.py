@@ -238,6 +238,8 @@ def main():
             indicator=indicator,
             audio_file=AUDIO_FILE,
             env=env,
+            user_uid=user_uid,
+            user_gid=user_gid,
         )
     else:
         session = PushToTalkSession(

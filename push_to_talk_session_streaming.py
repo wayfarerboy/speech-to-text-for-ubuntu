@@ -30,12 +30,14 @@ class PushToTalkSessionStreaming:
     """
 
     def __init__(self, transcriber, typer, indicator, audio_file, env,
-                 deepgram_factory=None):
+                 deepgram_factory=None, user_uid=None, user_gid=None):
         self._transcriber = transcriber
         self._typer = typer
         self._indicator = indicator
         self._audio_file = audio_file       # WAV for fallback
         self._env = env
+        self._user_uid = user_uid
+        self._user_gid = user_gid
         self._dg_factory = deepgram_factory or _build_default_dg_client
 
         self._state = "idle"
@@ -166,7 +168,13 @@ class PushToTalkSessionStreaming:
                 target_window_provider = lambda: load_target_window(
                     config.TARGET_WINDOW_STATE_FILE
                 )
-                TranscriptDelivery(self._typer, target_window_provider).deliver(text)
+                TranscriptDelivery(
+                    self._typer,
+                    target_window_provider,
+                    env=self._env,
+                    user_uid=self._user_uid,
+                    user_gid=self._user_gid,
+                ).deliver(text)
             else:
                 logger.warning("No text to deliver — transcript was empty")
         finally:

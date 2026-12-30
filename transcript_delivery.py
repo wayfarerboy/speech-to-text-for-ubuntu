@@ -24,6 +24,7 @@ unaffected by it.
 """
 
 import logging
+import os
 
 import config
 import target_window
@@ -55,6 +56,9 @@ class TranscriptDelivery:
         target_window_provider=None,
         auto_paste=None,
         clear_target_window=None,
+        env=None,
+        user_uid=None,
+        user_gid=None,
     ):
         self._typer = typer
         # Callable returning the armed Target Window, or None when
@@ -65,10 +69,16 @@ class TranscriptDelivery:
             if clear_target_window is not None
             else _default_clear_target_window
         )
+        self._env = env or os.environ
         self._auto_paste = (
             auto_paste
             if auto_paste is not None
-            else AutoPaste(clear_target_window=self._clear_target_window)
+            else AutoPaste(
+                clear_target_window=self._clear_target_window,
+                env=self._env,
+                user_uid=user_uid,
+                user_gid=user_gid,
+            )
         )
 
     def deliver(self, text):

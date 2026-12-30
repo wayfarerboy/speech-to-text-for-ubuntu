@@ -1,5 +1,6 @@
 """Tests for Auto-Paste into an armed Target Window (#16)."""
 
+import os
 import re
 import subprocess
 from unittest import mock
@@ -497,3 +498,138 @@ class TestKWinFocusSwapper:
         assert result.activated is False
         assert result.target_gone is True
         assert result.previous == FocusState("prev-uuid", "desk-1")
+
+
+class TestDesktopEnvironmentThreading:
+    """The desktop-session environment and user credentials reach every
+    Auto-Paste subprocess (qdbus6 and xdotool)."""
+
+    def test_desktop_env_reaches_qdbus6_and_xdotool(self, tmp_path, monkeypatch):
+        env = {
+            "HOME": str(tmp_path),
+            "XDG_RUNTIME_DIR": "/run/user/1000",
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "XAUTHORITY": "/home/desktop/.Xauthority",
+        }
+        config_path = tmp_path / "kwinrc"
+        calls = []
+
+        class RecordingRunner:
+            def __init__(self):
+                self.nonce = None
+
+            def __call__(self, cmd, **kwargs):
+                calls.append((cmd, kwargs))
+                if cmd[0] == "qdbus6":
+                    if any("loadScript" in part for part in cmd):
+                        with open(cmd[-1]) as f:
+                            source = f.read()
+                        match = re.search(
+                            r'var NONCE = "([0-9a-f]+)";', source,
+                        )
+                        if match:
+                            self.nonce = match.group(1)
+                        return mock.Mock(
+                            returncode=0, stdout="7\n", stderr="",
+                        )
+                    if (
+                        len(cmd) > 2
+                        and cmd[-1] == "org.kde.kwin.Script.run"
+                        and self.nonce is not None
+                    ):
+                        config_path.write_text(
+                            "STTAutoPasteResult="
+                            + self.nonce
+                            + "|activated|prev-uuid|desk-2\n"
+                        )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+        # Simulate the Key Listener running as root for the desktop user.
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        runner = RecordingRunner()
+        swapper = KWinFocusSwapper(
+            runner=runner,
+            config_path=str(config_path),
+            result_timeout=0.2,
+            poll_interval=0.001,
+            env=env,
+            user_uid=1000,
+            user_gid=1000,
+        )
+        auto_paste = AutoPaste(
+            kwin=swapper,
+            runner=runner,
+            env=env,
+            user_uid=1000,
+            user_gid=1000,
+        )
+
+        assert auto_paste.deliver("hello", "target-uuid") is True
+
+        qdbus_calls = [kw for cmd, kw in calls if cmd[0] == "qdbus6"]
+        xdotool_calls = [kw for cmd, kw in calls if cmd[0] == "xdotool"]
+        assert qdbus_calls, "expected qdbus6 invocations"
+        assert len(xdotool_calls) == 2, "expected type + Return xdotool calls"
+        for kwargs in qdbus_calls + xdotool_calls:
+            assert kwargs["env"] == env
+            assert callable(kwargs.get("preexec_fn"))
+
+    def test_no_demotion_when_already_desktop_user(self, monkeypatch):
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        env = {"DISPLAY": ":0"}
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        auto_paste = AutoPaste(
+            kwin=FakeKWin(),
+            runner=runner,
+            env=env,
+            user_uid=1000,
+            user_gid=1000,
+        )
+        assert auto_paste.deliver("hello", "target-uuid") is True
+
+        assert calls
+        for _, kwargs in calls:
+            assert kwargs["env"] == env
+            assert "preexec_fn" not in kwargs
+
+    def test_default_auto_paste_inherits_environment_without_demotion(
+        self, monkeypatch,
+    ):
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        auto_paste = AutoPaste(kwin=FakeKWin(), runner=runner)
+        assert auto_paste.deliver("hello", "target-uuid") is True
+
+        for _, kwargs in calls:
+            assert kwargs["env"] is os.environ
+            assert "preexec_fn" not in kwargs
+
+    def test_transcript_delivery_threads_env_and_credentials_to_auto_paste(self):
+        env = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}
+        typer = FakeTyper()
+        with mock.patch("transcript_delivery.AutoPaste") as mock_auto_paste:
+            delivery = TranscriptDelivery(
+                typer,
+                target_window_provider=lambda: "win-1",
+                env=env,
+                user_uid=1000,
+                user_gid=1000,
+            )
+        mock_auto_paste.assert_called_once()
+        kwargs = mock_auto_paste.call_args.kwargs
+        assert kwargs["env"] == env
+        assert kwargs["user_uid"] == 1000
+        assert kwargs["user_gid"] == 1000
+        # Keep the delivery object alive long enough to satisfy the patch.
+        assert delivery is not None

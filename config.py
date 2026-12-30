@@ -26,6 +26,16 @@ PROCESS_FOR_XAUTH_COPY = "/usr/bin/ksmserver"
 PRIMARY_LANGUAGE = "en"
 SECONDARY_LANGUAGE = "cs"
 
+# Alt + trigger toggles Target Window arm/disarm (#15). input-remapper maps
+# the Alt+trigger combination to this dedicated key code (distinct from the
+# primary KEY_F16 and reserved secondary KEY_F17) so the Alt modifier never
+# reaches the focused window — see docs/adr/0003-auto-paste-via-focus-swap.md.
+TARGET_WINDOW_TOGGLE_KEYCODE = "KEY_F18"
+
+# Persisted Target Window binding — survives a stt-keylistener service
+# restart until the user disarms or the window closes.
+TARGET_WINDOW_STATE_FILE = "/tmp/stt_target_window_state.json"
+
 # ── Speech-to-text server ─────────────────────────────────────────────
 SOCKET_PATH = "/tmp/stt_server.sock"
 PRIMARY_LANGUAGE_MODEL = "small"

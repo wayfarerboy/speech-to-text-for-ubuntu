@@ -194,30 +194,38 @@ When typing does happen (Target Window armed), it is implemented with `xdotool`,
 
 ## Target Window / Auto-Paste
 
-By default, every Transcription Session is **clipboard-only**: the transcript is copied to the clipboard and the focused window is left completely untouched — nothing is typed anywhere. This is the safe default described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): on Wayland there is no protocol for injecting text into an unfocused window, so typing into the wrong place is a real risk unless the destination is explicit.
+Without an armed Target Window, a Transcription Session uses the default focused-window delivery: the transcript is typed into the currently focused window with `xdotool type` (appending a trailing space), and is copied to the clipboard when `COPY_TO_CLIPBOARD` is enabled; if typing fails, delivery falls back to the clipboard. ([ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md) still describes the earlier clipboard-only default.)
 
-**Auto-Paste** changes this: when a **Target Window** is armed, a Transcription Session's text (followed by Return) is typed directly into that window instead of staying clipboard-only. Arming records a specific window instance as the Target Window; that binding persists (even across service restarts) until the window closes or you disarm it. With a Target Window armed, delivery becomes:
+**Auto-Paste** is the opt-in path for an explicit destination: when a **Target Window** is armed, a Transcription Session delivers its text to that specific window instance instead of the currently focused window. Arming records a specific window instance as the Target Window; that binding is stored in `/tmp/stt_target_window_state.json`, so it persists across service restarts until you disarm it or a delivery detects the window is gone.
 
-1. The currently focused window is recorded.
-2. The Target Window is activated (briefly taking focus).
-3. The transcript is typed into it with `xdotool type`, followed by Return — Return is only sent after a clean, complete type of non-empty text.
-4. The previously focused window is reactivated.
+With a Target Window armed, delivery runs in this order:
 
-If the Target Window no longer exists, the binding is cleared automatically and the session falls back to clipboard-only delivery.
+1. The transcript is copied to the clipboard first, unconditionally and before any focus change, so the full text stays available on every armed path.
+2. The currently focused window and its virtual desktop are recorded through a KWin query script.
+3. The Target Window is activated via KWin scripting (unminimizing it and switching virtual desktop when needed), briefly taking focus.
+4. KWin is asked whether the Target Window still exists; if so, the transcript is typed into it with `xdotool type` (plain text, no trailing space).
+5. KWin is asked again whether the Target Window still exists; Return is sent with `xdotool key Return` only after a clean, complete type of non-empty text into a still-open Target Window.
+6. The previously focused window and virtual desktop are restored, on both success and failure paths when focus was captured.
+
+If the Target Window no longer exists — detected at activation time, before or after typing, or while diagnosing a Return failure — the binding is cleared automatically, the previous focus is restored, Return is not sent, and that session falls back to clipboard-only delivery with the transcript in the clipboard. Failures are logged distinctly: "Target gone" (closed/missing Target Window), "Focus swap failed" (activation, liveness query, or restore problem), and "Injection failed" (typing or Return failure). On any other failure (missing KWin/`qdbus6`, failed activation, liveness query error, or typing/Return failure) the binding is kept, the previous focus is restored when captured, Return is never sent after failed typing, and delivery likewise falls back to clipboard-only with the transcript still in the clipboard. An unexpected error while reading the Target Window state is caught and also falls back to clipboard-only. A Target Window that closes is not cleared by a background watcher; the binding is cleared the next time a delivery checks and finds it gone.
 
 ### Arming and disarming a Target Window
 
-Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Until you arm a Target Window, every session stays clipboard-only.
+Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Without an armed Target Window, sessions use the default focused-window delivery described above.
 
 Press **Alt + your existing trigger key** (the **Target Window toggle**) to arm or disarm Auto-Paste:
 
-- While Auto-Paste is disarmed, this opens KWin's native window picker. Choosing a window arms Auto-Paste on that exact window instance. Cancelling the picker leaves Auto-Paste disarmed.
-- The chosen Target Window binding persists across service restarts until the window closes or you disarm it.
-- While Auto-Paste is armed, pressing the same combination again disarms it back to clipboard-only without opening the picker.
+- While Auto-Paste is disarmed, this opens KWin's native window picker. Choosing a window arms Auto-Paste on that exact window instance. Cancelling the picker (or a picker failure) leaves Auto-Paste disarmed.
+- While Auto-Paste is armed, pressing the same combination again disarms it back to the default focused-window delivery without opening the picker.
+- The binding persists across service restarts until you disarm it or a delivery clears it because the Target Window is gone.
 
-input-remapper maps this combination to its own dedicated key code (`KEY_F18`), separate from the plain (`F16`) and secondary-language (`F17`) triggers, so Alt never reaches the focused window. See [Configure input-remapper](#configure-input-remapper) for the mapping setup.
+input-remapper maps this combination to its own dedicated key code (`KEY_F18`), separate from the plain (`F16`) and secondary-language (`F17`) triggers, so Alt never reaches the focused window. The Key Listener handles the toggle on a background thread so opening the picker never blocks recording or typing. See [Configure input-remapper](#configure-input-remapper) for the mapping setup.
 
-Arming a Target Window requires **KDE Plasma/KWin**, as described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): the Target Window toggle opens KWin's native window picker via `qdbus6` and KWin's D-Bus interface (`org.kde.KWin`), and Auto-Paste uses that same interface to activate the Target Window. On non-KDE desktops (including plain Ubuntu 24.04 LTS and Kali), the toggle arms nothing: the `qdbus6`/KWin call fails, the failure is caught and logged, there is no crash, and delivery remains clipboard-only.
+Arming a Target Window requires **KDE Plasma/KWin**, as described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): the Target Window toggle opens KWin's native window picker via `qdbus6` and KWin's D-Bus interface (`org.kde.KWin`), and Auto-Paste uses KWin's scripting D-Bus API (also via `qdbus6`) to capture, activate, probe, and restore windows. On non-KDE desktops (including plain Ubuntu 24.04 LTS and Kali), or a KDE system without the `qdbus6` binary, the toggle arms nothing: the `qdbus6`/KWin call fails, the failure is caught and logged, there is no crash, and sessions keep the default focused-window delivery.
+
+### Verification status
+
+The automated tests cover the toggle/persistence logic, KWin script generation and result parsing, delivery ordering, failure fallbacks, and default focused-window typing, but they use fake KWin/`qdbus6`/`xdotool` runners. They do not execute the generated KWin scripts or `xdotool` in a live KWin session, so real-desktop behaviour — the interactive window picker, KWin scripting API calls, minimised/other-desktop activation, `xdotool` injection into the Target Window, and focus restoration — is not verified by the automated suite and still requires manual confirmation on a real KDE Plasma desktop. In particular, the tests use fake window identifiers, so the real match between the window UUID returned by KWin's picker and the identifier exposed by KWin scripting is unverified.
 
 ## Feed mode (live transcript events)
 

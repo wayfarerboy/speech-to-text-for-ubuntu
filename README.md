@@ -196,7 +196,7 @@ Typing into the focused window (and Auto-Paste's focus swap) is implemented with
 
 ## Target Window / Auto-Paste
 
-Without an armed Target Window, a Transcription Session uses the default focused-window delivery: the transcript is typed into the currently focused window with `xdotool type` (appending a trailing space), and is copied to the clipboard when `COPY_TO_CLIPBOARD` is enabled; if typing fails, delivery falls back to the clipboard. ([ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md) still describes the earlier clipboard-only default.)
+Without an armed Target Window, a Transcription Session uses the default focused-window delivery: the transcript is typed into the currently focused window with `xdotool type` (appending a trailing space), and is copied to the clipboard when `COPY_TO_CLIPBOARD` is enabled; if typing fails, delivery falls back to the clipboard. ([ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md) records the reversal from the original clipboard-only default in its "Reversal from the original clipboard-only default" section.)
 
 **Auto-Paste** is the opt-in path for an explicit destination: when a **Target Window** is armed, a Transcription Session delivers its text to that specific window instance instead of the currently focused window. Arming records a specific window instance as the Target Window; that binding is stored in `/tmp/stt_target_window_state.json`, so it persists across service restarts until you disarm it or a delivery detects the window is gone.
 

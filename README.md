@@ -6,13 +6,13 @@
 > extracted `TranscriptionClient` / `TextTyper` / `PushToTalkSession` modules,  
 > and a testable session state machine for the key listener.
 
-This project gives Ubuntu a practical push-to-talk speech-to-text workflow. You hold a key, speak, release the key, and the transcript is copied to the clipboard. By default nothing is typed anywhere — the transcript is typed into a window only when you explicitly arm a Target Window (see [Target Window / Auto-Paste](#target-window--auto-paste) below).
+This project gives Ubuntu a practical push-to-talk speech-to-text workflow. You hold a key, speak, release the key, and the transcript is typed into the focused window. When `COPY_TO_CLIPBOARD` is enabled (the default) the transcript is also copied to the clipboard. Target Window Auto-Paste is opt-in: when you arm a Target Window (see [Target Window / Auto-Paste](#target-window--auto-paste) below), the transcript is delivered to that window instead and always kept in the clipboard.
 
 The main goal is low-latency local transcription that is still usable on ordinary hardware. In practice, this setup can be fast enough for live work even on a laptop without a dedicated GPU. On CPU-only hardware, transcription can still complete in under two seconds, which makes it practical for live communication with an AI agent or any other text interface without typing.
 
-The project is built from four parts. `servers/key_listener.py` listens for a hotkey, starts recording on key press, spawns a coordinator on key release, and returns to listening immediately. `servers/speech_to_text_server.py` runs a local Unix socket server and performs speech-to-text with faster-whisper. `scripts/stt_coordinator.py` sends the recorded audio to the server, receives the transcript, copies it to the clipboard, and — only when a Target Window is armed — types the text into that window with `xdotool`. `scripts/recording_indicator.py` shows a live audio spectrogram while recording and a processing animation during transcription.
+The project is built from four parts. `servers/key_listener.py` listens for a hotkey, starts recording on key press, spawns a coordinator on key release, and returns to listening immediately. `servers/speech_to_text_server.py` runs a local Unix socket server and performs speech-to-text with faster-whisper. `scripts/stt_coordinator.py` sends the recorded audio to the server, receives the transcript, and types it into the focused window with `xdotool` (copying it to the clipboard when `COPY_TO_CLIPBOARD` is enabled); when a Target Window is armed, it delivers into that window via Auto-Paste instead. `scripts/recording_indicator.py` shows a live audio spectrogram while recording and a processing animation during transcription.
 
-Tested on Kubuntu 24.04 LTS, Kali 2026.1, and Ubuntu 24.04 LTS. Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)) and was verified on Kubuntu 24.04 LTS only; on Kali and plain Ubuntu 24.04 LTS the workflow is clipboard-only.
+Tested on Kubuntu 24.04 LTS, Kali 2026.1, and Ubuntu 24.04 LTS. Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)) and was verified on Kubuntu 24.04 LTS only; on Kali and plain Ubuntu 24.04 LTS the default focused-window typing and clipboard copy still work, but Target Window arming is unavailable.
 
 ## How it works
 
@@ -24,8 +24,8 @@ Tested on Kubuntu 24.04 LTS, Kali 2026.1, and Ubuntu 24.04 LTS. Target Window ar
 6. The coordinator sends the audio file path and language to `speech_to_text_server.py`
 7. The server loads the audio and runs faster-whisper
 8. The coordinator receives the transcript, kills the indicator overlay
-9. The transcript is copied to the clipboard. If a Target Window is armed, the text is also typed into that window (see [Target Window / Auto-Paste](#target-window--auto-paste)); otherwise nothing is typed
-10. When typing does happen (Target Window armed), modifier keys are automatically released afterward to prevent stuck keys
+9. The transcript is delivered: by default it is typed into the focused window (and copied to the clipboard when `COPY_TO_CLIPBOARD` is enabled). If a Target Window is armed, Auto-Paste types the text into that window followed by Return and always copies it to the clipboard (see [Target Window / Auto-Paste](#target-window--auto-paste))
+10. After typing, modifier keys are automatically released to prevent stuck keys
 
 ## Installation on a fresh Ubuntu system
 
@@ -48,9 +48,9 @@ sudo apt install -y \
   evtest
 ```
 
-`xdotool` is used to type the transcript into the Target Window when one is armed (see [Target Window / Auto-Paste](#target-window--auto-paste)). `xclip` is used for clipboard copy on X11, while `wl-clipboard` provides clipboard support on Wayland — the clipboard copy is unconditional and happens on every Transcription Session regardless of whether a Target Window is armed. `input-remapper` is strongly recommended for creating a reliable trigger key such as `F16`, and `evtest` helps you find the correct input device path. `python3-tk` is required by the recording indicator overlay. `libsndfile1` is required by the Python `soundfile` package.
+`xdotool` is used to type the transcript into the focused window by default, and into an armed Target Window for Auto-Paste (see [Target Window / Auto-Paste](#target-window--auto-paste)). `xclip` is used for clipboard copy on X11, while `wl-clipboard` provides clipboard support on Wayland — the clipboard copy follows `COPY_TO_CLIPBOARD` on the default focused-window typing path, happens unconditionally when a Target Window is armed, and is always attempted as a fallback if typing fails. `input-remapper` is strongly recommended for creating a reliable trigger key such as `F16`, and `evtest` helps you find the correct input device path. `python3-tk` is required by the recording indicator overlay. `libsndfile1` is required by the Python `soundfile` package.
 
-The `qdbus6` binary and KWin's D-Bus interface (`org.kde.KWin`) are used by the Target Window window picker (and by Auto-Paste's focus swap) to ask KWin for the chosen window and to activate it. `org.kde.KWin` is provided by KDE Plasma/KWin, so Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)); `qdbus6` and KWin are not needed for clipboard-only use. On a non-KDE desktop or a KDE system without the `qdbus6` binary, the Target Window toggle arms nothing — the picker failure is caught and logged, nothing crashes, and delivery stays clipboard-only.
+The `qdbus6` binary and KWin's D-Bus interface (`org.kde.KWin`) are used by the Target Window window picker (and by Auto-Paste's focus swap) to ask KWin for the chosen window and to activate it. `org.kde.KWin` is provided by KDE Plasma/KWin, so Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)); `qdbus6` and KWin are not needed for the default focused-window typing and clipboard workflow. On a non-KDE desktop or a KDE system without the `qdbus6` binary, the Target Window toggle arms nothing — the picker failure is caught and logged, nothing crashes, and delivery stays at the default focused-window typing.
 
 Clone the repository. The examples below assume the project is stored in `~/speech-to-text-for-ubuntu` and the virtual environment is `~/venv`. If your username or paths differ, adjust the configuration values in the scripts accordingly.
 
@@ -133,21 +133,23 @@ Because of that, the two-button design is useful not only as a two-language setu
 
 By default, the primary model is used for most languages, and the secondary model is used only for the languages listed in `SECONDARY_MODEL_LANGUAGES`.
 
-## Optional clipboard behavior (Target-Window-armed typing only)
+## Clipboard behavior
 
-The clipboard-only default (no Target Window armed) always copies the transcript to the clipboard — `COPY_TO_CLIPBOARD` has no effect on that path. This setting only affects the fallback clipboard copy that happens alongside typing once a Target Window is armed.
-
-If you want the transcript also copied to the clipboard when it's typed into an armed Target Window, leave `COPY_TO_CLIPBOARD` enabled in `config.py`:
+By default a Transcription Session types the transcript into the focused window. `COPY_TO_CLIPBOARD` controls whether the transcript is also copied to the clipboard on that default path. Leave it enabled in `config.py` to type and copy:
 
 ```python
 COPY_TO_CLIPBOARD = "yes"
 ```
 
-If you do not want that extra clipboard copy while a Target Window is armed, set it to an empty string:
+Set it to an empty string to type without copying on success:
 
 ```python
 COPY_TO_CLIPBOARD = ""
 ```
+
+If `xdotool` typing fails or times out, the transcript is copied to the clipboard as a fallback regardless of `COPY_TO_CLIPBOARD`, so it is still available to paste manually.
+
+When a Target Window is armed, the transcript is always copied to the clipboard before Auto-Paste runs, regardless of `COPY_TO_CLIPBOARD`, so the full text stays available if the focus swap or injection fails.
 
 ## Recording indicator
 
@@ -156,7 +158,7 @@ A visual overlay appears while recording and during transcription. It shows:
 - **While holding the key:** a live rainbow spectrogram — mirror-symmetric frequency bars with speech frequencies centred. Requires `python3-tk` and `sounddevice`+`numpy` (installed via the project's `requirements.txt` for the virtual environment).
 - **During transcription:** a white sine-wave scroll animation, replacing the spectrogram until the text is pasted.
 
-The indicator is click-through (passes all mouse events to windows underneath), borderless, always-on-top, and automatically positions on the monitor where your pointer is. It disappears as soon as the transcript is ready, before any clipboard copy or (Target-Window-armed) typing happens, so it never obscures anything.
+The indicator is click-through (passes all mouse events to windows underneath), borderless, always-on-top, and automatically positions on the monitor where your pointer is. It disappears as soon as the transcript is ready, before any clipboard copy or typing happens, so it never obscures anything.
 
 ## Usage
 
@@ -184,13 +186,13 @@ Or as root if you haven't set up the `input` group:
 sudo python3 ~/speech-to-text-for-ubuntu/servers/key_listener.py
 ```
 
-Once both processes are running, press and hold your trigger key, speak, and release the key. The recorded audio is transcribed and the resulting text is copied to the clipboard. By default that's the end of it — paste it wherever you like with your usual paste shortcut. If you've armed a Target Window (see [Target Window / Auto-Paste](#target-window--auto-paste)), the text is also typed directly into that window.
+Once both processes are running, press and hold your trigger key, speak, and release the key. The recorded audio is transcribed and the resulting text is typed into the focused window. If `COPY_TO_CLIPBOARD` is enabled (the default), the transcript is also copied to the clipboard for pasting elsewhere. If you've armed a Target Window (see [Target Window / Auto-Paste](#target-window--auto-paste)), Auto-Paste delivers the text into that window instead and always keeps it in the clipboard.
 
 By default, `F16` is used for the primary language and primary model path, while `F17` can be used for the secondary language and secondary model path. If `SECONDARY_LANGUAGE` is empty, only `F16` is used.
 
-To arm a Target Window, press **Alt + your trigger key**. This opens KWin's native window picker: choosing a window arms Auto-Paste on that exact window instance, pressing the same combination again while armed disarms back to clipboard-only, and cancelling the picker leaves Auto-Paste disarmed. The binding persists across service restarts until the window closes or you disarm it. See [Target Window / Auto-Paste](#target-window--auto-paste) for the full delivery behavior.
+To arm a Target Window, press **Alt + your trigger key**. This opens KWin's native window picker: choosing a window arms Auto-Paste on that exact window instance, pressing the same combination again while armed disarms Auto-Paste and returns delivery to the default focused-window typing, and cancelling the picker leaves Auto-Paste disarmed. The binding persists across service restarts until the window closes or you disarm it. See [Target Window / Auto-Paste](#target-window--auto-paste) for the full delivery behavior.
 
-When typing does happen (Target Window armed), it is implemented with `xdotool`, which is primarily an X11-oriented solution. Clipboard copy supports both X11 and Wayland, but automatic typing may be more reliable in X11 sessions.
+Typing into the focused window (and Auto-Paste's focus swap) is implemented with `xdotool`, which is primarily an X11-oriented solution. Clipboard copy supports both X11 and Wayland, but automatic typing may be more reliable in X11 sessions.
 
 ## Target Window / Auto-Paste
 
@@ -229,7 +231,7 @@ The automated tests cover the toggle/persistence logic, KWin script generation a
 
 ## Feed mode (live transcript events)
 
-Push-to-talk, by default, copies the transcript to the clipboard and types nothing (it only types when a Target Window is armed — see [Target Window / Auto-Paste](#target-window--auto-paste)). Feed mode is different again: it emits live transcript events as NDJSON and never types or touches the clipboard. Use it to feed a transcript somewhere else — for example pi's live grill feed.
+Push-to-talk, by default, types the transcript into the focused window and copies it to the clipboard when `COPY_TO_CLIPBOARD` is enabled; arming a Target Window switches that to Auto-Paste (see [Target Window / Auto-Paste](#target-window--auto-paste)). Feed mode is different again: it emits live transcript events as NDJSON and never types or touches the clipboard. Use it to feed a transcript somewhere else — for example pi's live grill feed.
 
 ```bash
 python3 scripts/stt_feed.py                          # events to stdout

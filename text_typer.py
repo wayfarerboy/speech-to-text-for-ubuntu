@@ -81,7 +81,7 @@ class TextTyper:
         """Copy *text* to the clipboard. Best-effort, never raises.
 
         Public entry point used by the shared transcript delivery seam
-        (see ``transcript_delivery.py``) on clipboard-only delivery paths
+        (see ``transcript_delivery.py``) on clipboard-copy delivery paths
         (Target Window armed, or a Target Window lookup failure).
         """
         text = (text or "").strip()

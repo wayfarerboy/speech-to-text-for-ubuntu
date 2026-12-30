@@ -16,7 +16,8 @@ The clipboard copy happens before Auto-Paste in ``TranscriptDelivery``
 so the full transcript remains in the clipboard even when the focus swap
 or injection fails.  If the Target Window no longer exists — whether at
 activation time or because it closed mid-delivery — the caller's binding
-is cleared and delivery stays clipboard-only without sending Return.
+is cleared, Return is not sent, and the transcript remains in the
+clipboard so the next session returns to focused-window typing.
 Failure logs distinguish "target gone" from a failed focus swap and from
 injection failure.
 """
@@ -310,9 +311,10 @@ class AutoPaste:
         """Auto-Paste *text* into *target_window_id*.
 
         Returns True only when the text was typed cleanly and Return was
-        sent.  Never raises: every failure degrades to clipboard-only
-        (the clipboard copy is the caller's responsibility) and always
-        restores the previously focused window when it is known.
+        sent.  Never raises: every failure leaves the full transcript in
+        the clipboard (the clipboard copy is the caller's responsibility)
+        and always restores the previously focused window when it is
+        known.
 
         A Target Window that is gone — already closed at activation time,
         or closed mid-delivery — clears its binding, restores the previous

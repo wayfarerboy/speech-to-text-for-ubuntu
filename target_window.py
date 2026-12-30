@@ -2,8 +2,9 @@
 
 Pressing Alt + the existing trigger key opens KWin's native window
 picker and arms Auto-Paste on the chosen Target Window; pressing the
-same combination again disarms back to clipboard-only.  Cancelling the
-picker leaves Auto-Paste disarmed.
+same combination again disarms Auto-Paste and returns delivery to the
+default focused-window typing.  Cancelling the picker leaves Auto-Paste
+disarmed.
 
 This module only tracks the *binding* (which window is armed, and
 persisting that across service restarts).  Delivering text INTO the
@@ -110,9 +111,9 @@ def _parse_uuid(output):
 def toggle_target_window(state_file=DEFAULT_STATE_FILE, picker=pick_window_via_kwin):
     """Toggle the Target Window arm/disarm state.
 
-    If a Target Window is currently armed, disarms it (back to
-    clipboard-only). If disarmed, opens *picker*; choosing a window
-    arms it, cancelling leaves it disarmed.
+    If a Target Window is currently armed, disarms it (back to the
+    default focused-window typing). If disarmed, opens *picker*; choosing
+    a window arms it, cancelling leaves it disarmed.
 
     Returns the new state: the armed window id, or ``None`` when
     disarmed.

@@ -22,9 +22,13 @@ import logging
 import os
 import subprocess
 
+import config
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_STATE_FILE = "/tmp/stt_target_window_state.json"
+# Single source of truth for the persisted binding path lives in config;
+# do not hardcode a second copy here.
+DEFAULT_STATE_FILE = config.TARGET_WINDOW_STATE_FILE
 
 _CANCELLED_UUID = "00000000-0000-0000-0000-000000000000"
 

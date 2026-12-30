@@ -6,12 +6,18 @@ from unittest import mock
 
 import pytest
 
+import config
 import target_window as tw
 
 
 @pytest.fixture
 def state_file(tmp_path):
     return str(tmp_path / "target_window_state.json")
+
+
+class TestDefaultStateFileConfig:
+    def test_default_state_file_matches_config(self):
+        assert tw.DEFAULT_STATE_FILE == config.TARGET_WINDOW_STATE_FILE
 
 
 class TestLoadTargetWindow:

@@ -12,7 +12,7 @@ The main goal is low-latency local transcription that is still usable on ordinar
 
 The project is built from four parts. `servers/key_listener.py` listens for a hotkey, starts recording on key press, spawns a coordinator on key release, and returns to listening immediately. `servers/speech_to_text_server.py` runs a local Unix socket server and performs speech-to-text with faster-whisper. `scripts/stt_coordinator.py` sends the recorded audio to the server, receives the transcript, copies it to the clipboard, and — only when a Target Window is armed — types the text into that window with `xdotool`. `scripts/recording_indicator.py` shows a live audio spectrogram while recording and a processing animation during transcription.
 
-Tested on Kubuntu 24.04 LTS, Kali 2026.1, Ubuntu 24.04 LTS
+Tested on Kubuntu 24.04 LTS, Kali 2026.1, and Ubuntu 24.04 LTS. Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)) and was verified on Kubuntu 24.04 LTS only; on Kali and plain Ubuntu 24.04 LTS the workflow is clipboard-only.
 
 ## How it works
 
@@ -49,6 +49,8 @@ sudo apt install -y \
 ```
 
 `xdotool` is used to type the transcript into the Target Window when one is armed (see [Target Window / Auto-Paste](#target-window--auto-paste)). `xclip` is used for clipboard copy on X11, while `wl-clipboard` provides clipboard support on Wayland — the clipboard copy is unconditional and happens on every Transcription Session regardless of whether a Target Window is armed. `input-remapper` is strongly recommended for creating a reliable trigger key such as `F16`, and `evtest` helps you find the correct input device path. `python3-tk` is required by the recording indicator overlay. `libsndfile1` is required by the Python `soundfile` package.
+
+The `qdbus6` binary and KWin's D-Bus interface (`org.kde.KWin`) are used by the Target Window window picker (and by Auto-Paste's focus swap) to ask KWin for the chosen window and to activate it. `org.kde.KWin` is provided by KDE Plasma/KWin, so Target Window arming requires KDE Plasma/KWin (see [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md)); `qdbus6` and KWin are not needed for clipboard-only use. On a non-KDE desktop or a KDE system without the `qdbus6` binary, the Target Window toggle arms nothing — the picker failure is caught and logged, nothing crashes, and delivery stays clipboard-only.
 
 Clone the repository. The examples below assume the project is stored in `~/speech-to-text-for-ubuntu` and the virtual environment is `~/venv`. If your username or paths differ, adjust the configuration values in the scripts accordingly.
 
@@ -201,7 +203,9 @@ By default, every Transcription Session is **clipboard-only**: the transcript is
 
 If the Target Window no longer exists, the binding is cleared automatically and the session falls back to clipboard-only delivery.
 
-Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Until you arm a Target Window, every session stays clipboard-only. (The arm/disarm control itself is tracked separately from this clipboard-only delivery behavior; until it ships, no Target Window can be armed and every session is clipboard-only in practice.)
+Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Until you arm a Target Window, every session stays clipboard-only.
+
+Arming a Target Window requires **KDE Plasma/KWin**, as described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): the Target Window toggle opens KWin's native window picker via `qdbus6` and KWin's D-Bus interface (`org.kde.KWin`), and Auto-Paste uses that same interface to activate the Target Window. On non-KDE desktops (including plain Ubuntu 24.04 LTS and Kali), the toggle arms nothing: the `qdbus6`/KWin call fails, the failure is caught and logged, there is no crash, and delivery remains clipboard-only.
 
 ## Feed mode (live transcript events)
 

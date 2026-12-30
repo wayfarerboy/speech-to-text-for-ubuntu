@@ -1,0 +1,499 @@
+"""Tests for Auto-Paste into an armed Target Window (#16)."""
+
+import re
+import subprocess
+from unittest import mock
+
+import pytest
+
+from auto_paste import (
+    ActivationResult,
+    AutoPaste,
+    FocusState,
+    KWinFocusSwapper,
+    build_activate_script,
+    build_restore_script,
+)
+from transcript_delivery import TranscriptDelivery
+from tests.fake_adapters import FakeTyper
+
+
+class _RecordingTyper(FakeTyper):
+    def __init__(self, events):
+        super().__init__()
+        self._events = events
+
+    def copy_to_clipboard(self, text):
+        self._events.append(("clipboard", text))
+        return super().copy_to_clipboard(text)
+
+
+class FakeKWin:
+    def __init__(
+        self,
+        events=None,
+        result=None,
+        activate_error=None,
+        restore_error=None,
+    ):
+        self.events = events if events is not None else []
+        self.result = result or ActivationResult(
+            activated=True,
+            previous=FocusState("prev-window", "prev-desktop"),
+        )
+        self.activate_error = activate_error
+        self.restore_error = restore_error
+        self.activated = []
+        self.restored = []
+
+    def activate(self, target_window_id):
+        self.events.append(("activate", target_window_id))
+        self.activated.append(target_window_id)
+        if self.activate_error is not None:
+            raise self.activate_error
+        return self.result
+
+    def restore(self, state):
+        self.events.append(("restore", state.window_id, state.desktop_id))
+        self.restored.append(state)
+        if self.restore_error is not None:
+            raise self.restore_error
+
+
+class FakeXdotoolRunner:
+    def __init__(
+        self,
+        events=None,
+        fail_on=None,
+        returncode_for=None,
+    ):
+        self.events = events if events is not None else []
+        self.calls = []
+        self.fail_on = fail_on
+        self.returncode_for = returncode_for
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(cmd)
+        if cmd[1] == "type":
+            self.events.append(("xdotool-type", cmd))
+        else:
+            self.events.append(("xdotool-key", cmd))
+        if self.fail_on is not None and self.fail_on(cmd):
+            raise subprocess.CalledProcessError(1, cmd, stderr="boom")
+        if self.returncode_for is not None:
+            rc = self.returncode_for(cmd)
+            if rc is not None:
+                return mock.Mock(returncode=rc, stdout="", stderr="")
+        return mock.Mock(returncode=0, stdout="", stderr="")
+
+
+class TestArmedDeliveryOrdering:
+    def test_clipboard_activate_type_return_restore_order(self):
+        events = []
+        typer = _RecordingTyper(events)
+        kwin = FakeKWin(events=events)
+        runner = FakeXdotoolRunner(events=events)
+        auto_paste = AutoPaste(kwin=kwin, runner=runner)
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=auto_paste,
+        )
+
+        delivery.deliver("hello world")
+
+        assert events == [
+            ("clipboard", "hello world"),
+            ("activate", "target-uuid"),
+            (
+                "xdotool-type",
+                ["xdotool", "type", "--delay", "5", "hello world"],
+            ),
+            ("xdotool-key", ["xdotool", "key", "Return"]),
+            ("restore", "prev-window", "prev-desktop"),
+        ]
+
+    def test_types_plain_text_without_trailing_space(self):
+        kwin = FakeKWin()
+        runner = FakeXdotoolRunner()
+        auto_paste = AutoPaste(kwin=kwin, runner=runner)
+        delivery = TranscriptDelivery(
+            FakeTyper(),
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=auto_paste,
+        )
+
+        delivery.deliver("hello world")
+
+        type_call = runner.calls[0]
+        assert type_call[-1] == "hello world"
+        assert not type_call[-1].endswith(" ")
+        assert runner.calls[1] == ["xdotool", "key", "Return"]
+
+    def test_never_clicks_scrolls_or_sends_other_keys(self):
+        kwin = FakeKWin()
+        runner = FakeXdotoolRunner()
+        delivery = TranscriptDelivery(
+            FakeTyper(),
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=kwin, runner=runner),
+        )
+
+        delivery.deliver("hello world")
+
+        assert len(runner.calls) == 2
+        assert runner.calls[0][:2] == ["xdotool", "type"]
+        assert runner.calls[1] == ["xdotool", "key", "Return"]
+        for cmd in runner.calls:
+            joined = " ".join(cmd)
+            assert "click" not in joined
+            assert "scroll" not in joined
+            assert "keyup" not in joined
+
+    def test_transcript_remains_in_clipboard_after_delivery(self):
+        typer = FakeTyper()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=FakeKWin(), runner=FakeXdotoolRunner()),
+        )
+
+        delivery.deliver("hello world")
+
+        assert typer.copied == ["hello world"]
+
+
+class TestNoReturnOnFailure:
+    def test_type_exception_skips_return_and_restores_focus(self):
+        events = []
+        kwin = FakeKWin(events=events)
+        runner = FakeXdotoolRunner(
+            events=events, fail_on=lambda cmd: cmd[1] == "type",
+        )
+        typer = _RecordingTyper(events)
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=kwin, runner=runner),
+        )
+
+        delivery.deliver("hello world")  # must not raise
+
+        assert not any(cmd[:2] == ["xdotool", "key"] for cmd in runner.calls)
+        assert events[-1] == ("restore", "prev-window", "prev-desktop")
+        assert typer.copied == ["hello world"]
+
+    def test_type_nonzero_exit_skips_return_and_restores_focus(self):
+        kwin = FakeKWin()
+        runner = FakeXdotoolRunner(
+            returncode_for=lambda cmd: 7 if cmd[1] == "type" else None,
+        )
+        delivery = TranscriptDelivery(
+            FakeTyper(),
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=kwin, runner=runner),
+        )
+
+        delivery.deliver("hello world")
+
+        assert not any(cmd[:2] == ["xdotool", "key"] for cmd in runner.calls)
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+
+    def test_empty_text_is_noop_even_when_armed(self):
+        kwin = FakeKWin()
+        runner = FakeXdotoolRunner()
+        typer = FakeTyper()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=kwin, runner=runner),
+        )
+
+        delivery.deliver("")
+        delivery.deliver("   ")
+        delivery.deliver(None)
+
+        assert typer.copied == []
+        assert runner.calls == []
+        assert kwin.activated == []
+
+    def test_auto_paste_empty_text_does_not_send_return(self):
+        kwin = FakeKWin()
+        runner = FakeXdotoolRunner()
+        auto_paste = AutoPaste(kwin=kwin, runner=runner)
+
+        assert auto_paste.deliver("   ", "target-uuid") is False
+
+        assert runner.calls == []
+        assert kwin.activated == []
+
+    def test_return_failure_never_raises_and_restores_focus(self):
+        kwin = FakeKWin()
+        runner = FakeXdotoolRunner(
+            fail_on=lambda cmd: cmd[1] == "key",
+        )
+        delivery = TranscriptDelivery(
+            FakeTyper(),
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=AutoPaste(kwin=kwin, runner=runner),
+        )
+
+        delivery.deliver("hello world")  # must not raise
+
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+
+
+class TestStaleTargetWindow:
+    def test_stale_target_clears_binding_and_is_clipboard_only(self):
+        events = []
+        kwin = FakeKWin(
+            events=events,
+            result=ActivationResult(
+                activated=False,
+                target_gone=True,
+                previous=FocusState("prev-window", "prev-desktop"),
+            ),
+        )
+        runner = FakeXdotoolRunner(events=events)
+        typer = _RecordingTyper(events)
+        clear = mock.Mock()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "closed-window-uuid",
+            auto_paste=AutoPaste(
+                kwin=kwin,
+                runner=runner,
+                clear_target_window=clear,
+            ),
+        )
+
+        delivery.deliver("hello world")
+
+        clear.assert_called_once_with()
+        assert typer.copied == ["hello world"]
+        assert runner.calls == []
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+
+    def test_stale_target_without_previous_state_still_clears(self):
+        kwin = FakeKWin(
+            result=ActivationResult(
+                activated=False,
+                target_gone=True,
+                previous=FocusState("", ""),
+            ),
+        )
+        clear = mock.Mock()
+        auto_paste = AutoPaste(
+            kwin=kwin,
+            runner=FakeXdotoolRunner(),
+            clear_target_window=clear,
+        )
+
+        assert auto_paste.deliver("hello world", "gone") is False
+
+        clear.assert_called_once_with()
+
+
+class TestDisarmedAndFailurePaths:
+    def test_disarmed_is_clipboard_only_and_never_autopastes(self):
+        typer = FakeTyper()
+        auto_paste = mock.Mock()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: None,
+            auto_paste=auto_paste,
+        )
+
+        delivery.deliver("hello world")
+
+        assert typer.copied == ["hello world"]
+        auto_paste.deliver.assert_not_called()
+
+    def test_provider_failure_falls_back_to_clipboard_only(self):
+        typer = FakeTyper()
+        auto_paste = mock.Mock()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=mock.Mock(
+                side_effect=RuntimeError("state unreadable")
+            ),
+            auto_paste=auto_paste,
+        )
+
+        delivery.deliver("hello world")  # must not raise
+
+        assert typer.copied == ["hello world"]
+        auto_paste.deliver.assert_not_called()
+
+    def test_auto_paste_exception_never_propagates(self):
+        typer = FakeTyper()
+        auto_paste = mock.Mock()
+        auto_paste.deliver.side_effect = RuntimeError("boom")
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "target-uuid",
+            auto_paste=auto_paste,
+        )
+
+        delivery.deliver("hello world")  # must not raise
+
+        assert typer.copied == ["hello world"]
+        auto_paste.deliver.assert_called_once_with("hello world", "target-uuid")
+
+    def test_activation_failure_restores_focus_and_skips_typing(self):
+        kwin = FakeKWin(
+            result=ActivationResult(
+                activated=False,
+                target_gone=False,
+                previous=FocusState("prev-window", "prev-desktop"),
+            ),
+        )
+        runner = FakeXdotoolRunner()
+        auto_paste = AutoPaste(kwin=kwin, runner=runner)
+
+        assert auto_paste.deliver("hello world", "target-uuid") is False
+
+        assert runner.calls == []
+        assert kwin.restored == [FocusState("prev-window", "prev-desktop")]
+
+    def test_activation_exception_never_raises(self):
+        kwin = FakeKWin(activate_error=RuntimeError("KWin gone"))
+        runner = FakeXdotoolRunner()
+        auto_paste = AutoPaste(kwin=kwin, runner=runner)
+
+        assert auto_paste.deliver("hello world", "target-uuid") is False
+        assert runner.calls == []
+
+    def test_restore_failure_never_raises(self):
+        kwin = FakeKWin(restore_error=RuntimeError("restore failed"))
+        runner = FakeXdotoolRunner()
+        auto_paste = AutoPaste(kwin=kwin, runner=runner)
+
+        assert auto_paste.deliver("hello world", "target-uuid") is True
+
+
+class TestKWinScripts:
+    def test_activate_script_handles_minimized_and_other_desktop(self):
+        script = build_activate_script("target-uuid", "RESULT", "nonce-1")
+
+        assert '"target-uuid"' in script
+        assert '"nonce-1"' in script
+        assert "target.minimized = false" in script
+        assert "workspace.currentDesktop = wanted" in script
+        assert "workspace.activeWindow = target" in script
+        assert "onAllDesktops" in script
+        assert '"target_gone"' in script
+        assert '"activated"' in script
+        assert "writeConfig" in script
+
+    def test_restore_script_restores_window_and_desktop(self):
+        script = build_restore_script("prev-window", "prev-desktop")
+
+        assert '"prev-window"' in script
+        assert '"prev-desktop"' in script
+        assert "workspace.activeWindow = prev" in script
+        assert "workspace.currentDesktop = desktop" in script
+
+
+class TestKWinFocusSwapper:
+    def test_activate_and_restore_through_fake_qdbus(self, tmp_path):
+        config_path = tmp_path / "kwinrc"
+
+        class FakeQdbusRunner:
+            def __init__(self):
+                self.calls = []
+                self.nonce = None
+                self.loaded_scripts = []
+
+            def __call__(self, cmd, **kwargs):
+                self.calls.append(cmd)
+                if any("loadScript" in part for part in cmd):
+                    script_path = cmd[-1]
+                    with open(script_path) as f:
+                        source = f.read()
+                    self.loaded_scripts.append(source)
+                    match = re.search(
+                        r'var NONCE = "([0-9a-f]+)";', source,
+                    )
+                    if match:
+                        self.nonce = match.group(1)
+                    return mock.Mock(
+                        returncode=0, stdout="7\n", stderr="",
+                    )
+                if (
+                    len(cmd) > 2
+                    and cmd[-1] == "org.kde.kwin.Script.run"
+                    and self.nonce is not None
+                ):
+                    config_path.write_text(
+                        "STTAutoPasteResult="
+                        + self.nonce
+                        + "|activated|prev-uuid|desk-2\n"
+                    )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+        runner = FakeQdbusRunner()
+        swapper = KWinFocusSwapper(
+            runner=runner,
+            config_path=str(config_path),
+            result_timeout=0.2,
+            poll_interval=0.001,
+        )
+
+        result = swapper.activate("target-uuid")
+
+        assert result.activated is True
+        assert result.target_gone is False
+        assert result.previous == FocusState("prev-uuid", "desk-2")
+        assert any(
+            any("loadScript" in part for part in cmd)
+            for cmd in runner.calls
+        )
+        assert any(
+            "org.kde.kwin.Script.run" in cmd for cmd in runner.calls
+        )
+
+        swapper.restore(result.previous)
+        restore_source = runner.loaded_scripts[-1]
+        assert '"prev-uuid"' in restore_source
+        assert '"desk-2"' in restore_source
+
+    def test_activate_gone_target_reports_target_gone(self, tmp_path):
+        config_path = tmp_path / "kwinrc"
+
+        class FakeQdbusRunner:
+            def __call__(self, cmd, **kwargs):
+                if any("loadScript" in part for part in cmd):
+                    with open(cmd[-1]) as f:
+                        source = f.read()
+                    match = re.search(
+                        r'var NONCE = "([0-9a-f]+)";', source,
+                    )
+                    self.nonce = match.group(1)
+                    return mock.Mock(
+                        returncode=0, stdout="3\n", stderr="",
+                    )
+                if (
+                    len(cmd) > 2
+                    and cmd[-1] == "org.kde.kwin.Script.run"
+                    and getattr(self, "nonce", None) is not None
+                ):
+                    config_path.write_text(
+                        "STTAutoPasteResult="
+                        + self.nonce
+                        + "|target_gone|prev-uuid|desk-1\n"
+                    )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+        swapper = KWinFocusSwapper(
+            runner=FakeQdbusRunner(),
+            config_path=str(config_path),
+            result_timeout=0.2,
+            poll_interval=0.001,
+        )
+
+        result = swapper.activate("gone-uuid")
+
+        assert result.activated is False
+        assert result.target_gone is True
+        assert result.previous == FocusState("prev-uuid", "desk-1")

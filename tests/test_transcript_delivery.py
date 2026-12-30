@@ -57,15 +57,20 @@ class TestNoTargetWindowArmed:
 
 
 class TestTargetWindowArmed:
-    def test_armed_target_window_types_instead_of_clipboard_only(self):
-        """When a Target Window is armed, delivery falls back to typing.
-
-        (Full Auto-Paste focus-swap behaviour is implemented by #16; this
-        seam only guarantees the decision point exists and is shared.)
+    def test_armed_target_window_copies_then_auto_pastes(self):
+        """When a Target Window is armed, delivery copies to the clipboard
+        and delegates to Auto-Paste (#16).
         """
         typer = FakeTyper()
-        delivery = TranscriptDelivery(typer, target_window_provider=lambda: "win-1")
+        auto_paste = mock.Mock()
+        delivery = TranscriptDelivery(
+            typer,
+            target_window_provider=lambda: "win-1",
+            auto_paste=auto_paste,
+        )
 
         delivery.deliver("hello world")
 
-        assert typer.texts == ["hello world"]
+        assert typer.copied == ["hello world"]
+        assert typer.texts == []
+        auto_paste.deliver.assert_called_once_with("hello world", "win-1")

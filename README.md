@@ -213,17 +213,17 @@ If the Target Window no longer exists — detected at activation time, before or
 
 ### Arming and disarming a Target Window
 
-Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Without an armed Target Window, sessions use the default focused-window delivery described above.
+Arming/disarming a Target Window is a separate, explicit action from a normal push-to-talk Transcription Session — it is not something that happens implicitly just by focusing a window and speaking. Without an armed Target Window, sessions use the default focused-window typing described above.
 
 Press **Alt + your existing trigger key** (the **Target Window toggle**) to arm or disarm Auto-Paste:
 
 - While Auto-Paste is disarmed, this opens KWin's native window picker. Choosing a window arms Auto-Paste on that exact window instance. Cancelling the picker (or a picker failure) leaves Auto-Paste disarmed.
-- While Auto-Paste is armed, pressing the same combination again disarms it back to the default focused-window delivery without opening the picker.
+- While Auto-Paste is armed, pressing the same combination again disarms Auto-Paste back to normal focused-window typing without opening the picker.
 - The binding persists across service restarts until you disarm it or a delivery clears it because the Target Window is gone.
 
 input-remapper maps this combination to its own dedicated key code (`KEY_F18`), separate from the plain (`F16`) and secondary-language (`F17`) triggers, so Alt never reaches the focused window. The Key Listener handles the toggle on a background thread so opening the picker never blocks recording or typing. See [Configure input-remapper](#configure-input-remapper) for the mapping setup.
 
-Arming a Target Window requires **KDE Plasma/KWin**, as described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): the Target Window toggle opens KWin's native window picker via `qdbus6` and KWin's D-Bus interface (`org.kde.KWin`), and Auto-Paste uses KWin's scripting D-Bus API (also via `qdbus6`) to capture, activate, probe, and restore windows. On non-KDE desktops (including plain Ubuntu 24.04 LTS and Kali), or a KDE system without the `qdbus6` binary, the toggle arms nothing: the `qdbus6`/KWin call fails, the failure is caught and logged, there is no crash, and sessions keep the default focused-window delivery.
+Arming a Target Window requires **KDE Plasma/KWin**, as described in [ADR 0003](docs/adr/0003-auto-paste-via-focus-swap.md): the Target Window toggle opens KWin's native window picker via `qdbus6` and KWin's D-Bus interface (`org.kde.KWin`), and Auto-Paste uses KWin's scripting D-Bus API (also via `qdbus6`) to capture, activate, probe, and restore windows. On non-KDE desktops (including plain Ubuntu 24.04 LTS and Kali), or a KDE system without the `qdbus6` binary, the toggle arms nothing: the `qdbus6`/KWin call fails, the failure is caught and logged, there is no crash, and sessions keep the default focused-window typing.
 
 ### Verification status
 

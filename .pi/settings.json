@@ -6,5 +6,8 @@
   "maxSubagentDepth": 3,
   "subagents": {
     "disableBuiltins": false
+  },
+  "orchestrate": {
+    "testCommand": "python3 -m pytest tests"
   }
 }

@@ -23,6 +23,7 @@ import sys
 
 from transcription_client import TranscriptionClient
 from text_typer import TextTyper
+from transcript_delivery import TranscriptDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +69,10 @@ def main(audio_file, language="en", indicator_pid=None):
         client = TranscriptionClient()
         text = client.transcribe(audio_file, language)
 
-        # 2. Type
+        # 2. Deliver (shared seam — clipboard-only unless a Target
+        # Window is armed; see transcript_delivery.py).
         typer = TextTyper()
-        typer.type(text)
+        TranscriptDelivery(typer).deliver(text)
 
     except (FileNotFoundError, RuntimeError) as e:
         logger.error("Transcription failed: %s", e)

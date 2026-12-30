@@ -81,8 +81,8 @@ class TextTyper:
         """Copy *text* to the clipboard. Best-effort, never raises.
 
         Public entry point used by the shared transcript delivery seam
-        (see ``transcript_delivery.py``) when no Target Window is armed
-        — the focused window is left untouched, nothing is typed.
+        (see ``transcript_delivery.py``) on clipboard-only delivery paths
+        (Target Window armed, or a Target Window lookup failure).
         """
         text = (text or "").strip()
         if not text:

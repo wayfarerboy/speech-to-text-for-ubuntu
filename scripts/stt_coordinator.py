@@ -71,8 +71,8 @@ def main(audio_file, language="en", indicator_pid=None):
         client = TranscriptionClient()
         text = client.transcribe(audio_file, language)
 
-        # 2. Deliver (shared seam — clipboard-only unless a Target
-        # Window is armed; see transcript_delivery.py).
+        # 2. Deliver via the shared seam — types into the focused window
+        # by default; an armed Target Window uses Auto-Paste (#16).
         typer = TextTyper()
         target_window_provider = lambda: load_target_window(
             config.TARGET_WINDOW_STATE_FILE

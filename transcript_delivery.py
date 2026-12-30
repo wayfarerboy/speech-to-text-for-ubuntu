@@ -10,9 +10,10 @@ GLOSSARY.md for Target Window / Auto-Paste.
 
 Behaviour:
 
-- No Target Window armed (the default): the transcript is copied to the
-  clipboard, best-effort, and the focused window is left completely
-  untouched — nothing is typed.
+- No Target Window armed (the default): the transcript is typed into the
+  focused window via the Inputter (``typer.type``).  The Inputter copies
+  the transcript to the clipboard when ``COPY_TO_CLIPBOARD`` is enabled
+  and falls back to the clipboard if typing fails.
 - Target Window armed: the transcript is copied to the clipboard, then
   Auto-Paste (``auto_paste.py``) briefly focuses the Target Window, types
   the transcript, sends Return after a clean non-empty type, and restores
@@ -85,9 +86,9 @@ class TranscriptDelivery:
         """Deliver *text* for a completed Transcription Session.
 
         Empty/whitespace-only text is a no-op.  With no Target Window
-        armed, copies *text* to the clipboard only — best-effort, never
-        raises, never types into the focused window.  With a Target
-        Window armed, also runs Auto-Paste.  Never raises.
+        armed, types *text* into the focused window via the Inputter —
+        best-effort, never raises.  With a Target Window armed, copies to
+        the clipboard and also runs Auto-Paste.  Never raises.
         """
         text = (text or "").strip()
         if not text:
@@ -101,13 +102,16 @@ class TranscriptDelivery:
                 "clipboard-only",
                 exc,
             )
-            target_window_id = None
+            self._clipboard_only(text)
+            return
+
+        if target_window_id is None:
+            self._type_into_focused_window(text)
+            return
 
         # Clipboard is copied unconditionally and before any focus swap so
-        # the full transcript remains available on every delivery path.
+        # the full transcript remains available on every armed delivery path.
         self._clipboard_only(text)
-        if target_window_id is None:
-            return
 
         try:
             self._auto_paste.deliver(text, target_window_id)
@@ -117,6 +121,24 @@ class TranscriptDelivery:
                 "to clipboard-only",
                 target_window_id, exc,
             )
+
+    def _type_into_focused_window(self, text):
+        """Type *text* into the focused window via the Inputter.
+
+        The Inputter handles the ``COPY_TO_CLIPBOARD`` copy and its own
+        clipboard fallback when typing fails; an unexpected exception
+        from the Inputter is caught here and falls back to the clipboard
+        too.  Never raises.
+        """
+        try:
+            self._typer.type(text)
+        except Exception as exc:
+            logger.warning(
+                "Typing into focused window failed: %s — falling back to "
+                "clipboard",
+                exc,
+            )
+            self._clipboard_only(text)
 
     def _clipboard_only(self, text):
         """Copy *text* to the clipboard. Best-effort, never raises."""

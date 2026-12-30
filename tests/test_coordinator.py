@@ -10,6 +10,7 @@ import pytest
 # The coordinator is a script, not a module. We test by importing its
 # pieces and mocking external dependencies.
 from scripts import stt_coordinator
+from tests.fake_adapters import FakeTyper
 
 
 # ── CLI argument parsing ──────────────────────────────────────────────
@@ -59,6 +60,27 @@ class TestMain:
             mock_transcribe.assert_called_once_with("/tmp/test.wav", "en")
             mock_type.assert_called_once_with("hello world")
             mock_kill.assert_called_once_with(42, signal.SIGTERM)
+
+    def test_default_delivery_types_into_focused_window(self):
+        """No Target Window armed: coordinator types via the shared seam."""
+        typer = FakeTyper()
+        with mock.patch.object(
+            stt_coordinator.TranscriptionClient, "transcribe",
+            return_value="hello world",
+        ), mock.patch.object(
+            stt_coordinator, "TextTyper", return_value=typer,
+        ), mock.patch.object(
+            stt_coordinator, "load_target_window", return_value=None,
+        ), mock.patch("os.kill"):
+
+            exit_code = stt_coordinator.main(
+                audio_file="/tmp/test.wav",
+                language="en",
+                indicator_pid=42,
+            )
+
+        assert exit_code == 0
+        assert typer.texts == ["hello world"]
 
     def test_exits_nonzero_on_transcription_failure(self):
         """When transcription fails, exit non-zero. Still hides indicator."""
